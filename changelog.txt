@@ -1,3 +1,12 @@
+VERSION[beta][2026/12/06]
+
+--- Fixed Crashes ---
+* Fix crash calculating secondary minion energy shield (AdamZ-8113)
+* Fix crash from an Impossible Escape mod on a jewel without a radius (zubSero)
+
+--- Other changes ---
+* Release 2.69.1 (github-actions[bot])
+
 VERSION[2.69.1][2026/12/06]
 
 --- Fixed Crashes ---

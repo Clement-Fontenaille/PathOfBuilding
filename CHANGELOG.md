@@ -1,5 +1,18 @@
 # Changelog
 
+## [beta](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/tree/beta) (2026/12/06)
+
+[Full Changelog](https://github.com/PathOfBuildingCommunity/PathOfBuilding/compare/v2.69.0...beta)
+
+
+## What's Changed
+### Fixed Crashes
+- Fix crash calculating secondary minion energy shield [\#10571](https://github.com/PathOfBuildingCommunity/PathOfBuilding/pull/10571) ([AdamZ-8113](https://github.com/AdamZ-8113))
+- Fix crash from an Impossible Escape mod on a jewel without a radius [\#10639](https://github.com/PathOfBuildingCommunity/PathOfBuilding/pull/10639) ([zubSero](https://github.com/zubSero))
+### Other changes
+- Release 2.69.1 [\#10659](https://github.com/PathOfBuildingCommunity/PathOfBuilding/pull/10659) ([github-actions](https://github.com/github-actions)[bot])
+
+
 ## [v2.69.1](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/tree/v2.69.1) (2026/12/06)
 
 [Full Changelog](https://github.com/PathOfBuildingCommunity/PathOfBuilding/compare/v2.69.0...v2.69.1)
