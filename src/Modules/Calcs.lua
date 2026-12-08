@@ -100,7 +100,7 @@ calcs.ailmentDefaultVars = ailmentDefaultVars
 ---which makes the crossing unique; otherwise the search restarts from an unaffected enemy (x = 0), whose first crossing
 ---is the one reached in a fight.
 ---@param effectAt fun(x: number): number?, number? @average effect and cap with the ailment at x; nil if not inflicted
----@param step number @precision of the configuration value
+---@param step number @resolution of the solution
 ---@param start number? @previous solution
 ---@return number? value
 local function solveAilmentFixedPoint(effectAt, step, start)
@@ -201,7 +201,8 @@ function calcs.solveAilmentDefaults(build, override, start)
 	for _ = 1, 5 do
 		local changed = false
 		for _, entry in ipairs(active) do
-			local step = 10 ^ -(data.nonDamagingAilment[entry.ailment].precision or 0)
+			-- The default is a time average, solved to a hundredth of the step the game rounds each effect to
+			local step = 10 ^ -(data.nonDamagingAilment[entry.ailment].precision or 0) / 100
 			local value = solveAilmentFixedPoint(function(x) return effectAt(entry, x) end, step, values[entry.value] > 0 and values[entry.value] or (start and start[entry.value]))
 			if (value or 0) ~= values[entry.value] then
 				values[entry.value] = value or 0

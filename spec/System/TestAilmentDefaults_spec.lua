@@ -132,7 +132,8 @@ describe("Default effect of non-damaging ailments with permanent sources and min
 		rebuild()
 		local output = build.calcsTab.mainOutput
 		assert.is_true(output.ShockEffectMod > 1)
-		local expected = output.ShockEffectiveUptime * 20 * output.ShockEffectMod
+		-- Each Shocking hit inflicts the minimum scaled by its effect modifier, rounded down as the game does
+		local expected = output.ShockEffectiveUptime * math.floor(20 * output.ShockEffectMod)
 		assert.is_true(math.abs(output.ShockEffectiveAverage - expected) <= 0.01 * expected)
 	end)
 end)

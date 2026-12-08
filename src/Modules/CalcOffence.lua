@@ -50,32 +50,41 @@ local dmgTypeFlags = {
 local nonDamagingAilmentCoef = { Chill = 50, Shock = 50, Scorch = 50, Brittle = 10, Sap = 100 / 3 }
 
 ---Average effect of the strongest active non-damaging ailment on a single target, in steady state.
----Only the strongest ailment applies, for its whole duration: the active effect is above x as long as one hit
----of the last `duration` seconds would inflict more than x. Each source is a stream of hits at `rate` per second;
+---Only the strongest ailment applies, for its whole duration: the active effect is at least y as long as one hit
+---of the last `duration` seconds inflicted at least y. Each source is a stream of hits at `rate` per second;
 ---a non-crit hit deals uniform damage in [min, max], a crit in [critScale * min, critScale * max], and inflicts
----coef * (damage * asThough / threshold) ^ 0.4 * effectMod (effectModCrit on crits). Effects under the ailment's
----minimum are not inflicted, and the ailments your hits inflict have at least hitMinimum * effectMod (effectModCrit on
----crits). Permanent sources keep the enemy at floor or above. The result is the time average of the active effect, zero while no ailment is active.
+---coef * (damage * asThough / threshold) ^ 0.4 * effectMod (effectModCrit on crits), at least hitMinimum * effectMod,
+---rounded down to the ailment's precision as the game does. Effects under the ailment's minimum are not inflicted.
+---Permanent sources keep the enemy at floor or above. The result is the time average of the active effect, zero while
+---no ailment is active: since each effect is a multiple of the precision step, it is step * sum of P(active >= k * step).
 ---@param sources table[] @one entry per hit source (see the non-damaging ailment section of calcs.offence)
 ---@param coef number
 ---@param cap number @maximum effect
 ---@param minimum number @minimum effect that can be inflicted
 ---@param hitMinimum number @minimum effect of the ailments your hits inflict, before effect modifiers
 ---@param floor number @effect of the sources that keep the enemy affected on their own
+---@param precision number @decimals the game keeps on the effect
 ---@return number average effect, number uptime
-local function calcAverageStrongestAilment(sources, coef, cap, minimum, hitMinimum, floor)
+local function calcAverageStrongestAilment(sources, coef, cap, minimum, hitMinimum, floor, precision)
+	local step = 10 ^ -precision
+	local function roundDown(x)
+		return m_floor(x / step + 1e-9) * step
+	end
+	cap = roundDown(cap)
+	floor = roundDown(floor)
 	if floor >= cap then
 		return cap, 1
 	end
-	local function probAbove(source, x, lo, hi, effectMod)
+	-- Probability that a hit inflicts at least y (y a multiple of the step): rounding down keeps an effect of at
+	-- least y exactly when the unrounded effect is at least y
+	local function probAtLeast(source, y, lo, hi, effectMod)
 		if hi <= 0 or effectMod <= 0 then
 			return 0
 		end
-		local raised = m_min(hitMinimum * effectMod, cap)
-		if x < raised and raised >= minimum then
+		if roundDown(m_min(hitMinimum * effectMod, cap)) >= y then
 			return 1
 		end
-		local damageNeeded = source.threshold / source.asThough * (x / (coef * effectMod)) ^ 2.5
+		local damageNeeded = source.threshold / source.asThough * (y / (coef * effectMod)) ^ 2.5
 		if damageNeeded <= lo then
 			return 1
 		elseif damageNeeded >= hi then
@@ -83,12 +92,16 @@ local function calcAverageStrongestAilment(sources, coef, cap, minimum, hitMinim
 		end
 		return (hi - damageNeeded) / (hi - lo)
 	end
-	-- Probability that the active ailment is above x
-	local function activeAbove(x)
+	-- Probability that the active ailment is at least y; hits under the minimum inflict nothing
+	local function activeAtLeast(y)
+		if y <= floor then
+			return 1
+		end
+		y = m_max(y, minimum)
 		local logNone = 0
 		for _, source in ipairs(sources) do
-			local p = (1 - source.critChance) * source.chanceOnHit * probAbove(source, x, source.min, source.max, source.effectMod)
-				+ source.critChance * source.chanceOnCrit * probAbove(source, x, source.critScale * source.min, source.critScale * source.max, source.effectModCrit)
+			local p = (1 - source.critChance) * source.chanceOnHit * probAtLeast(source, y, source.min, source.max, source.effectMod)
+				+ source.critChance * source.chanceOnCrit * probAtLeast(source, y, source.critScale * source.min, source.critScale * source.max, source.effectModCrit)
 			if p >= 1 then
 				return 1
 			end
@@ -96,32 +109,11 @@ local function calcAverageStrongestAilment(sources, coef, cap, minimum, hitMinim
 		end
 		return 1 - m_exp(logNone)
 	end
-	local lower = m_max(minimum, cap * 1e-4)
-	if cap <= lower then
-		return 0, 0
+	local average = 0
+	for k = 1, m_floor(cap / step + 0.5) do
+		average = average + step * activeAtLeast(k * step)
 	end
-	local uptime = activeAbove(lower)
-	-- E[effect] = integral of P(active > x) from 0 to cap, where P(active > x) is 1 under the floor and
-	-- P(active >= lower) under the lowest effect that can be inflicted; the rest by trapezoids
-	local start = m_max(lower, floor)
-	local average
-	if floor >= lower then
-		average = floor
-		uptime = 1
-	else
-		average = floor + (lower - floor) * uptime
-		uptime = floor > 0 and 1 or uptime
-	end
-	local steps = 400
-	local width = (cap - start) / steps
-	local previous = activeAbove(start)
-	lower = start
-	for i = 1, steps do
-		local current = activeAbove(lower + i * width)
-		average = average + width * (previous + current) / 2
-		previous = current
-	end
-	return average, uptime
+	return average, activeAtLeast(step)
 end
 
 -- List of all ailments
@@ -5670,13 +5662,17 @@ function calcs.offence(env, actor, activeSkill)
 								thresh = enemyThreshold
 							end
 							local precision = ailmentData[ailment].precision
-							value = m_floor(value * (10 ^ precision)) / (10 ^ precision)
-							local valueFormat = "%."..tostring(precision).."f%%"
+							-- A predicted effect is a time average: it is shown unrounded
+							local isPredicted = defaulted and value == current
+							if not isPredicted then
+								value = m_floor(value * (10 ^ precision)) / (10 ^ precision)
+							end
+							local valueFormat = "%."..tostring(isPredicted and precision + 2 or precision).."f%%"
 							local threshString = s_format("%d", thresh)..(m_floor(thresh + 0.5) == m_floor(enemyThreshold + 0.5) and s_format(" ^8(%s)", env.configInput.enemyIsBoss) or "")
 							local labels = { }
 							if decCheck == 1 and value ~= 0 then
-								if value == current then
-									t_insert(labels, defaulted and "current, predicted" or "current")
+								if value == current and not isPredicted then
+									t_insert(labels, "current")
 								end
 								if value == desired then
 									t_insert(labels, "desired")
@@ -5687,6 +5683,9 @@ function calcs.offence(env, actor, activeSkill)
 								if value == ailmentData[ailment].min then
 									t_insert(labels, "minimum")
 								end
+							end
+							if isPredicted then
+								t_insert(labels, 1, "current, predicted")
 							end
 							for _, label in ipairs(enemyLabels) do
 								t_insert(labels, label)
@@ -5864,7 +5863,7 @@ function calcs.offence(env, actor, activeSkill)
 		end
 		if sources[1] then
 			local cap = output["Maximum"..ailment] or ailmentData[ailment].max
-			output[ailment.."EffectiveAverage"], output[ailment.."EffectiveUptime"] = calcAverageStrongestAilment(sources, coef, cap, ailmentData[ailment].min or 0, output[ailment.."HitMinimumBase"] or 0, output[ailment.."PermanentEffect"] or 0)
+			output[ailment.."EffectiveAverage"], output[ailment.."EffectiveUptime"] = calcAverageStrongestAilment(sources, coef, cap, ailmentData[ailment].min or 0, output[ailment.."HitMinimumBase"] or 0, output[ailment.."PermanentEffect"] or 0, ailmentData[ailment].precision or 0)
 		end
 	end
 

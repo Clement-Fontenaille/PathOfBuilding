@@ -3727,12 +3727,15 @@ function calcs.perform(env, skipEHP)
 			-- before effect modifiers: each hit scales it by its own (see calcAverageStrongestAilment). A defaulted effect
 			-- (see calcs.solveAilmentDefaults) already accounts for both, so the minimum of your hits is not applied again
 			-- as if it were permanent.
-			output[ailment.."PermanentEffect"] = m_min(permanent, maxAilment)
+			local scale = 10 ^ ailmentData[ailment].precision
+			output[ailment.."PermanentEffect"] = m_floor(m_min(permanent, maxAilment) * scale) / scale
 			output[ailment.."HitMinimumBase"] = hitMinimum
 			if env.defaultedAilments and env.defaultedAilments[ailment] then
-				override = permanent
+				-- A predicted effect is a time average of effects the game rounds down one by one, so it is not rounded
+				output["Current"..ailment] = m_min(m_max(output[ailment.."PermanentEffect"], enemyDB:Sum("BASE", nil, ailment.."Val")), output["Maximum"..ailment])
+			else
+				output["Current"..ailment] = m_floor(m_min(m_max(override, enemyDB:Sum("BASE", nil, ailment.."Val")), output["Maximum"..ailment]) * scale) / scale
 			end
-			output["Current"..ailment] = m_floor(m_min(m_max(override, enemyDB:Sum("BASE", nil, ailment.."Val")), output["Maximum"..ailment]) * (10 ^ ailmentData[ailment].precision)) / (10 ^ ailmentData[ailment].precision)
 			for _, mod in ipairs(val.mods(output["Current"..ailment])) do
 				enemyDB:AddMod(mod)
 			end
