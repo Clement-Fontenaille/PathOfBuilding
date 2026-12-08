@@ -9,6 +9,7 @@ local t_insert = table.insert
 local s_format = string.format
 local m_min = math.min
 local m_ceil = math.ceil
+local m_floor = math.floor
 
 ---@class Calcs
 local calcs = require("Modules.CalcBase")
@@ -82,15 +83,153 @@ end
 ---@field conditions string[]?
 ---@field extraJewelFuncs ModList?
 
+-- Non-damaging ailments whose effect may be left empty in the configuration
+local ailmentDefaultVars = {
+	{ ailment = "Shock", check = "conditionEnemyShocked", value = "conditionShockEffect" },
+	{ ailment = "Chill", check = "conditionEnemyChilled", value = "conditionEnemyChilledEffect" },
+	{ ailment = "Scorch", check = "conditionEnemyScorched", value = "conditionScorchedEffect" },
+	{ ailment = "Brittle", check = "conditionEnemyBrittle", value = "conditionBrittleEffect" },
+	{ ailment = "Sap", check = "conditionEnemySapped", value = "conditionSapEffect" },
+}
+
+---Solves x = effect(x) on [0, cap], where effect(x) is the average strongest ailment computed with the ailment at x.
+---Secant steps on the last two results, kept inside a bracket [low, high] with effect(low) >= low >= ... high > effect(high):
+---the cap guarantees a crossing, since effect(0) >= 0 and effect(cap) <= cap. The first step from x is effect(x).
+---A warm start (`start`, the previous solution) is only trusted while the measured slope of the effect stays under 1,
+---which makes the crossing unique; otherwise the search restarts from an unaffected enemy (x = 0), whose first crossing
+---is the one reached in a fight.
+---@param effectAt fun(x: number): number?, number? @average effect and cap with the ailment at x; nil if not inflicted
+---@param step number @precision of the configuration value
+---@param start number? @previous solution
+---@return number? value
+local function solveAilmentFixedPoint(effectAt, step, start)
+	local function round(x)
+		return m_floor(x / step + 0.5) * step
+	end
+	local cap
+	local function gap(x)
+		local effect, maximum = effectAt(x)
+		if not effect then
+			return nil
+		end
+		cap = maximum
+		return m_min(effect, maximum) - x
+	end
+	local function search(x, warm)
+		local g = gap(x)
+		if not g then
+			return nil
+		end
+		local low, high = 0, cap
+		local xPrev, gPrev
+		for _ = 1, 30 do
+			if round(x + g) == round(x) then
+				return round(x)
+			end
+			if g >= 0 then
+				low = x
+			else
+				high = x
+			end
+			if high - low < step then
+				return round(low)
+			end
+			local nextX
+			if xPrev and g ~= gPrev then
+				-- g = effect - x: a non-negative slope of g means the effect grows at least as fast as x
+				if warm and (g - gPrev) / (x - xPrev) >= 0 then
+					return nil, true
+				end
+				nextX = x - g * (x - xPrev) / (g - gPrev)
+			else
+				nextX = x + g
+			end
+			if not (nextX > low and nextX <= high) then
+				nextX = (low + high) / 2
+			end
+			xPrev, gPrev, x = x, g, nextX
+			g = gap(x)
+			if not g then
+				return nil
+			end
+		end
+		return round(low)
+	end
+	if start and start > 0 then
+		local value, restart = search(start, true)
+		if not restart then
+			return value
+		end
+	end
+	return (search(0, false))
+end
+
+---Default effects of the non-damaging ailments that the configuration sets on the enemy without a value.
+---The default is the average strongest ailment inflicted by the main skill (calcs.offence, <Ailment>EffectiveAverage),
+---at the value where it reproduces itself: the ailment makes the hits bigger, which makes the ailment stronger. Each
+---calculation (sidebar, Calcs tab, comparisons) is solved at its own equilibrium. Coupled ailments are solved in turn.
+---@param build Build
+---@param override CalcOverride?
+---@param start table<string, number>? @previous solution, as a warm start
+---@return table<string, number>? @effect per configuration variable, nil when no ailment is left to default
+function calcs.solveAilmentDefaults(build, override, start)
+	local input = build.configTab.input
+	local active = { }
+	for _, entry in ipairs(ailmentDefaultVars) do
+		if input[entry.check] and input[entry.value] == nil then
+			t_insert(active, entry)
+		end
+	end
+	if not active[1] then
+		return nil
+	end
+	local values = { }
+	for _, entry in ipairs(active) do
+		values[entry.value] = 0
+	end
+	local function effectAt(entry, x)
+		local trial = copyTable(values, true)
+		trial[entry.value] = x
+		local trialOverride = copyTable(override or { }, true)
+		trialOverride.ailmentDefaults = trial
+		local env = calcs.initEnv(build, "CALCULATOR", trialOverride)
+		calcs.perform(env)
+		local output = env.player.output
+		return output[entry.ailment.."EffectiveAverage"], output["Maximum"..entry.ailment] or data.nonDamagingAilment[entry.ailment].max
+	end
+	for _ = 1, 5 do
+		local changed = false
+		for _, entry in ipairs(active) do
+			local step = 10 ^ -(data.nonDamagingAilment[entry.ailment].precision or 0)
+			local value = solveAilmentFixedPoint(function(x) return effectAt(entry, x) end, step, values[entry.value] > 0 and values[entry.value] or (start and start[entry.value]))
+			if (value or 0) ~= values[entry.value] then
+				values[entry.value] = value or 0
+				changed = true
+			end
+		end
+		if not changed or not active[2] then
+			break
+		end
+	end
+	for var, value in pairs(values) do
+		if value <= 0 then
+			values[var] = nil
+		end
+	end
+	return next(values) and values or nil
+end
+
 -- Get calculator for other changes (adding/removing nodes, items, gems, etc)
 ---@param build Build
 ---@return fun(override?: CalcOverride, useFullDPS?: boolean): Output calcFunc
 ---@return Output output
 function calcs.getMiscCalculator(build)
 	-- Run base calculation pass
-	local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR")
+	local baseDefaults = calcs.solveAilmentDefaults(build, nil, build.ailmentDefaults)
+	local baseOverride = { ailmentDefaults = baseDefaults }
+	local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", baseOverride)
 	calcs.perform(env)
-	local fullDPS = calcs.calcFullDPS(build, "CALCULATOR", {}, { cachedPlayerDB = cachedPlayerDB, cachedEnemyDB = cachedEnemyDB, cachedMinionDB = cachedMinionDB, env = nil})
+	local fullDPS = calcs.calcFullDPS(build, "CALCULATOR", baseOverride, { cachedPlayerDB = cachedPlayerDB, cachedEnemyDB = cachedEnemyDB, cachedMinionDB = cachedMinionDB, env = nil})
 	local usedFullDPS = #fullDPS.skills > 0
 	if usedFullDPS then
 		env.player.output.SkillDPS = fullDPS.skills
@@ -98,6 +237,12 @@ function calcs.getMiscCalculator(build)
 		env.player.output.FullDotDPS = fullDPS.TotalDotDPS
 	end
 	return function(override, useFullDPS)
+		-- Each compared change is calculated at its own ailment equilibrium
+		local defaults = calcs.solveAilmentDefaults(build, override, baseDefaults)
+		if defaults then
+			override = copyTable(override or { }, true)
+			override.ailmentDefaults = defaults
+		end
 		local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", override)
 		-- Trigger-source calculations shared by this override's main and Full DPS passes
 		env.triggerSourceCache = { }
@@ -401,14 +546,27 @@ end
 
 -- Build output for display in the side bar or calcs tab
 function calcs.buildOutput(build, mode)
+	-- Default effects of non-damaging ailments left empty in the configuration, shown as placeholders
+	local defaults = calcs.solveAilmentDefaults(build, nil, build.ailmentDefaults)
+	build.ailmentDefaults = defaults
+	if mode == "MAIN" and build.configTab.varControls then
+		for _, entry in ipairs(ailmentDefaultVars) do
+			local control = build.configTab.varControls[entry.value]
+			if control and control.SetPlaceholder then
+				control:SetPlaceholder(defaults and defaults[entry.value] and s_format("%g", defaults[entry.value]) or "", false)
+			end
+		end
+	end
+	local override = { ailmentDefaults = defaults }
+
 	-- Build output for selected main skill
-	local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, mode)
+	local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, mode, override)
 	calcs.perform(env)
 
 	local output = env.player.output
 
 	-- Build output across all skills added to FullDPS skills
-	local fullDPS = calcs.calcFullDPS(build, "CALCULATOR", {}, { cachedPlayerDB = cachedPlayerDB, cachedEnemyDB = cachedEnemyDB, cachedMinionDB = cachedMinionDB, env = nil })
+	local fullDPS = calcs.calcFullDPS(build, "CALCULATOR", { ailmentDefaults = defaults }, { cachedPlayerDB = cachedPlayerDB, cachedEnemyDB = cachedEnemyDB, cachedMinionDB = cachedMinionDB, env = nil })
 
 	-- Add Full DPS data to main `env`
 	env.player.output.SkillDPS = fullDPS.skills

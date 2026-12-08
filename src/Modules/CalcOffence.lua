@@ -19,6 +19,8 @@ local m_max = math.max
 local m_sqrt = math.sqrt
 local m_pow = math.pow
 local m_huge = math.huge
+local m_log = math.log
+local m_exp = math.exp
 local bor = bit.bor
 local band = bit.band
 local bnot = bit.bnot
@@ -43,6 +45,64 @@ local dmgTypeFlags = {
 		Chaos		= 0x10,
 	}
 }
+
+-- Base coefficient of the non-damaging ailment effect formula: effect = coef * (damage / threshold) ^ 0.4
+local nonDamagingAilmentCoef = { Chill = 50, Shock = 50, Scorch = 50, Brittle = 10, Sap = 100 / 3 }
+
+---Average effect of the strongest active non-damaging ailment on a single target, in steady state.
+---Only the strongest ailment applies, for its whole duration: the active effect is above x as long as one hit
+---of the last `duration` seconds would inflict more than x. Each source is a stream of hits at `rate` per second;
+---a non-crit hit deals uniform damage in [min, max], a crit in [critScale * min, critScale * max], and inflicts
+---coef * (damage * asThough / threshold) ^ 0.4 * effectMod (effectModCrit on crits). Effects under the ailment's
+---minimum are not inflicted. The result is the time average of the active effect, zero while no ailment is active.
+---@param sources table[] @one entry per hit source (see the non-damaging ailment section of calcs.offence)
+---@param coef number
+---@param cap number @maximum effect
+---@param minimum number @minimum effect that can be inflicted
+---@return number average effect, number uptime
+local function calcAverageStrongestAilment(sources, coef, cap, minimum)
+	local function probAbove(source, x, lo, hi, effectMod)
+		if hi <= 0 or effectMod <= 0 then
+			return 0
+		end
+		local damageNeeded = source.threshold / source.asThough * (x / (coef * effectMod)) ^ 2.5
+		if damageNeeded <= lo then
+			return 1
+		elseif damageNeeded >= hi then
+			return 0
+		end
+		return (hi - damageNeeded) / (hi - lo)
+	end
+	-- Probability that the active ailment is above x
+	local function activeAbove(x)
+		local logNone = 0
+		for _, source in ipairs(sources) do
+			local p = (1 - source.critChance) * source.chanceOnHit * probAbove(source, x, source.min, source.max, source.effectMod)
+				+ source.critChance * source.chanceOnCrit * probAbove(source, x, source.critScale * source.min, source.critScale * source.max, source.effectModCrit)
+			if p >= 1 then
+				return 1
+			end
+			logNone = logNone + source.rate * source.duration * m_log(1 - p)
+		end
+		return 1 - m_exp(logNone)
+	end
+	local lower = m_max(minimum, cap * 1e-4)
+	if cap <= lower then
+		return 0, 0
+	end
+	local uptime = activeAbove(lower)
+	-- E[effect] = lower * P(active >= lower) + integral of P(active > x) from lower to cap (trapezoids)
+	local steps = 400
+	local width = (cap - lower) / steps
+	local average = lower * uptime
+	local previous = uptime
+	for i = 1, steps do
+		local current = activeAbove(lower + i * width)
+		average = average + width * (previous + current) / 2
+		previous = current
+	end
+	return average, uptime
+end
 
 -- List of all ailments
 local ailmentTypeList = data.ailmentTypeList
@@ -3704,6 +3764,9 @@ function calcs.offence(env, actor, activeSkill)
 						output[damageType.."Min"] = damageTypeHitMin
 						output[damageType.."Max"] = damageTypeHitMax
 					end
+					-- Non-crit hit range, kept in every mode for the average strongest non-damaging ailment
+					output[damageType.."HitMin"] = damageTypeHitMin
+					output[damageType.."HitMax"] = damageTypeHitMax
 					output[damageType.."HitAverage"] = damageTypeHitAvg
 					totalHitAvg = totalHitAvg + damageTypeHitAvg
 					totalHitMin = totalHitMin + damageTypeHitMin
@@ -4359,19 +4422,27 @@ function calcs.offence(env, actor, activeSkill)
 			targetCfg.flags = bor(targetCfg.flags, band(cfg.flags, ModFlag.Weapon1H))
 		end
 
+		---Whether hits of this damage type count towards a non-damaging ailment
+		---@param ailment string
+		---@param type string
+		---@return boolean
+		local function canInflictWith(ailment, type)
+			if not canDeal[type] then
+				return false
+			elseif type == ailmentData[ailment].associatedType then
+				return not skillModList:Flag(cfg, type.."Cannot"..ailment)
+			else
+				return skillModList:Flag(cfg, type.."Can"..ailment)
+			end
+		end
+
 		---Calculates normal and crit damage to be used in non-damaging ailment calculations
 		---@param ailment string
 		---@return number, number @average hit damage, average crit damage
 		local function calcAverageSourceDamage(ailment)
 			local sourceHitDmg, sourceCritDmg = 0, 0
 			for _, type in ipairs(dmgTypeList) do
-				if canDeal[type] and (function()
-					if type == ailmentData[ailment].associatedType then
-						return not skillModList:Flag(cfg, type.."Cannot"..ailment)
-					else
-						return skillModList:Flag(cfg, type.."Can"..ailment)
-					end
-				end)() then
+				if canInflictWith(ailment, type) then
 					sourceHitDmg = sourceHitDmg + output[type.."HitAverage"]
 					sourceCritDmg = sourceCritDmg + output[type.."CritAverage"]
 				end
@@ -5487,6 +5558,37 @@ function calcs.offence(env, actor, activeSkill)
 					output[ailment.."Duration"] = ailmentData[ailment].duration * (1 + incDur / 100) * moreDur * debuffDurationMult
 					-- Line Controls Crit Conditional for Crit Mastery
 					output[ailment.."EffectMod"] = calcLib.mod(skillModList, cfg, "Enemy"..ailment.."Effect") * calcLib.mod(enemyDB, nil, "Self"..ailment.."Effect")
+					-- Describe this pass as a source of hits for the average strongest ailment (see calcAverageStrongestAilment)
+					local hitMin, hitMax, hitAvg, critAvg = 0, 0, 0, 0
+					for _, type in ipairs(dmgTypeList) do
+						if canInflictWith(ailment, type) then
+							hitMin = hitMin + (output[type.."HitMin"] or 0)
+							hitMax = hitMax + (output[type.."HitMax"] or 0)
+							hitAvg = hitAvg + (output[type.."HitAverage"] or 0)
+							critAvg = critAvg + (output[type.."CritAverage"] or 0)
+						end
+					end
+					local critCond = cfg.skillCond["CriticalStrike"]
+					cfg.skillCond["CriticalStrike"] = false
+					local effectModNonCrit = calcLib.mod(skillModList, cfg, "Enemy"..ailment.."Effect") * calcLib.mod(enemyDB, nil, "Self"..ailment.."Effect")
+					cfg.skillCond["CriticalStrike"] = not modDB:Flag(nil, "AilmentsAreNeverFromCrit")
+					local effectModCrit = calcLib.mod(skillModList, cfg, "Enemy"..ailment.."Effect") * calcLib.mod(enemyDB, nil, "Self"..ailment.."Effect")
+					cfg.skillCond["CriticalStrike"] = critCond
+					pass.ailmentSources = pass.ailmentSources or { }
+					pass.ailmentSources[ailment] = {
+						rate = output.HitChance / 100 * (globalOutput.HitSpeed or globalOutput.Speed) * skillData.dpsMultiplier / #passList,
+						critChance = output.CritChance / 100,
+						chanceOnHit = output[ailment.."ChanceOnHit"] / 100,
+						chanceOnCrit = output[ailment.."ChanceOnCrit"] / 100,
+						min = hitMin,
+						max = hitMax,
+						critScale = hitAvg > 0 and critAvg / hitAvg or 1,
+						asThough = skillModList:More(cfg, ailment.."AsThoughDealing"),
+						effectMod = effectModNonCrit,
+						effectModCrit = effectModCrit,
+						duration = output[ailment.."Duration"],
+						threshold = enemyThreshold,
+					}
 					if breakdown then
 						local maximum = globalOutput["Maximum"..ailment] or ailmentData[ailment].max
 						local current = m_max(m_min(globalOutput["Current"..ailment] or 0, maximum), 0)
@@ -5695,6 +5797,21 @@ function calcs.offence(env, actor, activeSkill)
 				end
 				t_insert(breakdown.ImpaleModifier, s_format("= %.3f ^8(impale damage multiplier)", impaleDMGModifier))
 			end
+		end
+	end
+
+	-- Average strongest non-damaging ailment over all passes (used as the default effect when the configuration
+	-- sets the enemy as affected without a value, see calcs.solveAilmentDefaults)
+	for ailment, coef in pairs(nonDamagingAilmentCoef) do
+		local sources = { }
+		for _, pass in ipairs(passList) do
+			if pass.ailmentSources and pass.ailmentSources[ailment] then
+				t_insert(sources, pass.ailmentSources[ailment])
+			end
+		end
+		if sources[1] then
+			local cap = output["Maximum"..ailment] or ailmentData[ailment].max
+			output[ailment.."EffectiveAverage"], output[ailment.."EffectiveUptime"] = calcAverageStrongestAilment(sources, coef, cap, ailmentData[ailment].min or 0)
 		end
 	end
 

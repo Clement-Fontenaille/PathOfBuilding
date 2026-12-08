@@ -711,6 +711,19 @@ function calcs.initEnv(build, mode, override, specEnv)
 		end
 	end
 
+	-- Default effects of non-damaging ailments (see calcs.solveAilmentDefaults), applied exactly as if they had been
+	-- entered in the configuration. Applied after the cached databases are built, so that each value stays local to
+	-- this calculation.
+	if override.ailmentDefaults then
+		local varList = require("Modules.ConfigOptions")
+		for _, varData in ipairs(varList) do
+			local value = varData.var and override.ailmentDefaults[varData.var]
+			if value and value ~= 0 and varData.apply then
+				varData.apply(value, env.modDB, env.enemyDB, build)
+			end
+		end
+	end
+
 	local allocatedNotableCount = env.spec.allocatedNotableCount
 	local allocatedKeystoneCount = env.spec.allocatedKeystoneCount
 	local allocatedMasteryCount = env.spec.allocatedMasteryCount
