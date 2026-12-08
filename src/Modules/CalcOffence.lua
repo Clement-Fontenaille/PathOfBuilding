@@ -5616,10 +5616,25 @@ function calcs.offence(env, actor, activeSkill)
 						if ailmentData[ailment].min ~= 0 then
 							t_insert(val.effList, ailmentData[ailment].min)
 						end
-						local hitEffect
+						-- Effects of your hit, your crit and the damage the ailment mode averages, against the enemy's threshold
+						local atEnemy = { }
 						if enemyThreshold > 0 then
-							hitEffect = val.effect(damage, output[ailment.."EffectMod"])
-							t_insert(val.effList, hitEffect)
+							local asThough = skillModList:More(cfg, ailment.."AsThoughDealing")
+							local function mark(value, label)
+								if not isValueInArray(val.effList, value) then
+									t_insert(val.effList, value)
+								end
+								t_insert(atEnemy, { value = value, label = label })
+							end
+							if hitAvg > 0 and output.CritChance < 100 and output[ailment.."ChanceOnHit"] > 0 then
+								mark(val.effect(hitAvg * asThough, effectModNonCrit), "avg. hit")
+							end
+							if critAvg > 0 and output.CritChance > 0 and output[ailment.."ChanceOnCrit"] > 0 then
+								mark(val.effect(critAvg * asThough, effectModCrit), "avg. crit")
+							end
+							if ailmentMode ~= "CRIT" then
+								mark(val.effect(damage, output[ailment.."EffectMod"]), "avg. damage")
+							end
 						end
 						local defaulted = env.defaultedAilments and env.defaultedAilments[ailment]
 						if not isValueInArray(val.effList, maximum) then
@@ -5633,8 +5648,8 @@ function calcs.offence(env, actor, activeSkill)
 						end
 						breakdown[ailment.."DPS"].label = "Resulting ailment effect"..((current > 0 and val.ramping) and s_format(" ^8(with a ^7%s%% ^8%s on the enemy)^7", current, ailment) or "")
 						breakdown[ailment.."DPS"].footer = s_format("^8(ailment threshold is about equal to life, except on bosses that have specific ailment thresholds)\n(the above table shows that when the enemy has X ailment threshold, you ^8%s for Y)", ailment:lower())
-							..(hitEffect and s_format("\n(hit: the %s of your %s against the enemy's threshold)", ailment:lower(), ailmentMode == "CRIT" and "crits" or "average hit") or "")
-							..(defaulted and s_format("\n(default: the effect is left empty in the Configuration tab, so the current %s is the average strongest\n%s your main skill inflicts, at the value where it reproduces itself, and at least that of permanent sources)", ailment:lower(), ailment:lower()) or "")
+							..(atEnemy[1] and s_format("\n(avg. hit, avg. crit: the %s of your average non-crit and crit against the enemy's threshold;\navg. damage: the %s of your average damage, crits included)", ailment:lower(), ailment:lower()) or "")
+							..(defaulted and s_format("\n(predicted: the effect is left empty in the Configuration tab, so the current %s is the average strongest\n%s your main skill inflicts, at the value where it reproduces itself, and at least that of permanent sources)", ailment:lower(), ailment:lower()) or "")
 						breakdown[ailment.."DPS"].rowList = { }
 						breakdown[ailment.."DPS"].colList = {
 							{ label = "Ailment Threshold", key = "thresh" },
@@ -5644,7 +5659,16 @@ function calcs.offence(env, actor, activeSkill)
 						for _, value in ipairs(val.effList) do
 							local thresh = val.thresh(damage, value, output[ailment.."EffectMod"])
 							local decCheck = value / m_floor(value)
-							local isHit = value == hitEffect
+							local enemyLabels = { }
+							for _, entry in ipairs(atEnemy) do
+								if entry.value == value and not isValueInArray(enemyLabels, entry.label) then
+									t_insert(enemyLabels, entry.label)
+								end
+							end
+							if enemyLabels[1] then
+								-- These rows are effects at the enemy's threshold, whatever damage they come from
+								thresh = enemyThreshold
+							end
 							local precision = ailmentData[ailment].precision
 							value = m_floor(value * (10 ^ precision)) / (10 ^ precision)
 							local valueFormat = "%."..tostring(precision).."f%%"
@@ -5652,7 +5676,7 @@ function calcs.offence(env, actor, activeSkill)
 							local labels = { }
 							if decCheck == 1 and value ~= 0 then
 								if value == current then
-									t_insert(labels, defaulted and "current, default" or "current")
+									t_insert(labels, defaulted and "current, predicted" or "current")
 								end
 								if value == desired then
 									t_insert(labels, "desired")
@@ -5664,8 +5688,8 @@ function calcs.offence(env, actor, activeSkill)
 									t_insert(labels, "minimum")
 								end
 							end
-							if isHit then
-								t_insert(labels, "hit")
+							for _, label in ipairs(enemyLabels) do
+								t_insert(labels, label)
 							end
 							t_insert(breakdown[ailment.."DPS"].rowList, {
 								effect = s_format(valueFormat, value)..(next(labels) ~= nil and " ^8("..table.concat(labels, ", ")..")" or ""),
