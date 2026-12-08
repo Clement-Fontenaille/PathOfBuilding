@@ -36,6 +36,19 @@ describe("Default effect of non-damaging ailments", function()
 		assert.are.equals(tostring(build.calcsTab.mainOutput.CurrentShock), control.placeholder)
 	end)
 
+	it("labels the default and the hit in the Calcs tab breakdown", function()
+		rebuild()
+		local breakdown = build.calcsTab.calcsEnv.player.breakdown.ShockDPS
+		local labels = { }
+		for _, row in ipairs(breakdown.rowList) do
+			labels[#labels + 1] = row.effect
+		end
+		labels = table.concat(labels, "\n")
+		assert.is_true(labels:find("current, default", 1, true) ~= nil)
+		assert.is_true(labels:find("hit)", 1, true) ~= nil)
+		assert.is_true(breakdown.footer:find("default:", 1, true) ~= nil)
+	end)
+
 	it("keeps an entered value", function()
 		build.configTab.input.conditionShockEffect = 7
 		rebuild()
