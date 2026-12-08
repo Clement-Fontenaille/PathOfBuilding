@@ -91,6 +91,7 @@ local ailmentDefaultVars = {
 	{ ailment = "Brittle", check = "conditionEnemyBrittle", value = "conditionBrittleEffect" },
 	{ ailment = "Sap", check = "conditionEnemySapped", value = "conditionSapEffect" },
 }
+calcs.ailmentDefaultVars = ailmentDefaultVars
 
 ---Solves x = effect(x) on [0, cap], where effect(x) is the average strongest ailment computed with the ailment at x.
 ---Secant steps on the last two results, kept inside a bracket [low, high] with effect(low) >= low >= ... high > effect(high):
@@ -211,12 +212,9 @@ function calcs.solveAilmentDefaults(build, override, start)
 			break
 		end
 	end
-	for var, value in pairs(values) do
-		if value <= 0 then
-			values[var] = nil
-		end
-	end
-	return next(values) and values or nil
+	-- A value solved at 0 is kept: the ailment is still defaulted, which tells calcs.perform not to apply minimums of
+	-- your hits as if they were permanent sources
+	return values
 end
 
 -- Get calculator for other changes (adding/removing nodes, items, gems, etc)

@@ -58,3 +58,67 @@ describe("Default effect of non-damaging ailments", function()
 		assert.are.equals(baseOutput.CurrentShock, unchanged.CurrentShock)
 	end)
 end)
+
+describe("Default effect of non-damaging ailments with permanent sources and minimums", function()
+	-- Hits too small to Shock a Pinnacle boss on their own, and rarely Shocking
+	local baseMods = "Adds 1000 to 3000 Lightning Damage to Spells\n5% chance to Shock"
+	local minimumMod = "Shocks from your Hits always increase Damage taken by at least 20%"
+
+	before_each(function()
+		newBuild()
+		build.skillsTab:PasteSocketGroup("Slot: Weapon 1\nArc 20/0  1\n")
+		build.configTab.input.enemyIsBoss = "Pinnacle"
+		build.configTab.input.customMods = baseMods
+		build.configTab.input.conditionEnemyShocked = true
+	end)
+
+	local function rebuild()
+		build.configTab:BuildModList()
+		runCallback("OnFrame")
+	end
+
+	local function addSkitterbots()
+		build.skillsTab:PasteSocketGroup("Summon Skitterbots 20/0  1\n")
+		build.mainSocketGroup = 1
+	end
+
+	it("keeps the enemy at least at the effect of permanent sources", function()
+		addSkitterbots()
+		rebuild()
+		local output = build.calcsTab.mainOutput
+		assert.is_true(output.ShockPermanentEffect > 0)
+		assert.is_true(output.ShockEffectiveAverage >= output.ShockPermanentEffect)
+		assert.are.equals(build.ailmentDefaults.conditionShockEffect, output.CurrentShock)
+	end)
+
+	it("averages hits over permanent sources instead of keeping the larger of the two", function()
+		addSkitterbots()
+		build.configTab.input.customMods = baseMods.."\n"..minimumMod
+		rebuild()
+		local output = build.calcsTab.mainOutput
+		local perHit = 20 * output.ShockEffectMod
+		assert.is_true(output.ShockPermanentEffect < perHit)
+		assert.is_true(output.ShockEffectiveAverage > output.ShockPermanentEffect)
+		assert.is_true(output.ShockEffectiveAverage < perHit)
+	end)
+
+	it("applies the minimum of your hits to the hits that Shock, not permanently", function()
+		build.configTab.input.customMods = baseMods.."\n"..minimumMod
+		rebuild()
+		local output = build.calcsTab.mainOutput
+		assert.is_true(output.ShockEffectiveUptime < 1)
+		assert.is_true(output.CurrentShock > 0)
+		assert.is_true(output.CurrentShock < 20 * output.ShockEffectMod)
+	end)
+
+	it("scales the minimum of your hits by the skill's own effect modifiers", function()
+		build.skillsTab:PasteSocketGroup("Arc 20/0  1\nUnbound Ailments 20/0  1\n")
+		build.mainSocketGroup = 2
+		build.configTab.input.customMods = baseMods.."\n"..minimumMod
+		rebuild()
+		local output = build.calcsTab.mainOutput
+		assert.is_true(output.ShockEffectMod > 1)
+		local expected = output.ShockEffectiveUptime * 20 * output.ShockEffectMod
+		assert.is_true(math.abs(output.ShockEffectiveAverage - expected) <= 0.01 * expected)
+	end)
+end)

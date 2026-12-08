@@ -3680,9 +3680,14 @@ function calcs.perform(env, skipEHP)
 		and not (enemyDB:Flag(nil, "Condition:Already"..val.condition) or enemyDB:Flag(nil, ailment.."Immune", "ElementalAilmentImmune") or enemyDB:Sum("BASE", nil, "Avoid"..ailment, "AvoidAilments", "AvoidElementalAilments") >= 100) then
 			local override = 0
 			local minimum = 0
+			local permanent = 0
+			local hitMinimum = 0
 			for _, value in ipairs(modDB:Tabulate("BASE", nil, ailment.."Base", ailment.."Override", ailment.."Minimum")) do
 				local mod = value.mod
 				local effect = mod.value
+				if mod.name == ailment.."Minimum" then
+					hitMinimum = hitMinimum + effect
+				end
 				local scalesWithSource = mod.name == ailment.."Base" or mod.name == ailment.."Minimum"
 				if mod.name == ailment.."Override" then
 					enemyDB:NewMod("Condition:"..val.condition, "FLAG", true, mod.source)
@@ -3706,6 +3711,9 @@ function calcs.perform(env, skipEHP)
 					end
 				end
 				override = m_max(m_max(override, effect or 0), minimum)
+				if mod.name ~= ailment.."Minimum" then
+					permanent = m_max(permanent, effect or 0)
+				end
 			end
 			local maxAilment = modDB:Override(nil, ailment.."Max") or 0
 			if not modDB:Override(nil, ailment.."Max") then
@@ -3715,6 +3723,15 @@ function calcs.perform(env, skipEHP)
 				end
 			end
 			output["Maximum"..ailment] = maxAilment
+			-- Sources that keep the enemy affected on their own, and the minimum effect of the ailments your hits inflict,
+			-- before effect modifiers: each hit scales it by its own (see calcAverageStrongestAilment). A defaulted effect
+			-- (see calcs.solveAilmentDefaults) already accounts for both, so the minimum of your hits is not applied again
+			-- as if it were permanent.
+			output[ailment.."PermanentEffect"] = m_min(permanent, maxAilment)
+			output[ailment.."HitMinimumBase"] = hitMinimum
+			if env.defaultedAilments and env.defaultedAilments[ailment] then
+				override = permanent
+			end
 			output["Current"..ailment] = m_floor(m_min(m_max(override, enemyDB:Sum("BASE", nil, ailment.."Val")), output["Maximum"..ailment]) * (10 ^ ailmentData[ailment].precision)) / (10 ^ ailmentData[ailment].precision)
 			for _, mod in ipairs(val.mods(output["Current"..ailment])) do
 				enemyDB:AddMod(mod)

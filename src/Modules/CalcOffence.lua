@@ -54,16 +54,26 @@ local nonDamagingAilmentCoef = { Chill = 50, Shock = 50, Scorch = 50, Brittle = 
 ---of the last `duration` seconds would inflict more than x. Each source is a stream of hits at `rate` per second;
 ---a non-crit hit deals uniform damage in [min, max], a crit in [critScale * min, critScale * max], and inflicts
 ---coef * (damage * asThough / threshold) ^ 0.4 * effectMod (effectModCrit on crits). Effects under the ailment's
----minimum are not inflicted. The result is the time average of the active effect, zero while no ailment is active.
+---minimum are not inflicted, and the ailments your hits inflict have at least hitMinimum * effectMod (effectModCrit on
+---crits). Permanent sources keep the enemy at floor or above. The result is the time average of the active effect, zero while no ailment is active.
 ---@param sources table[] @one entry per hit source (see the non-damaging ailment section of calcs.offence)
 ---@param coef number
 ---@param cap number @maximum effect
 ---@param minimum number @minimum effect that can be inflicted
+---@param hitMinimum number @minimum effect of the ailments your hits inflict, before effect modifiers
+---@param floor number @effect of the sources that keep the enemy affected on their own
 ---@return number average effect, number uptime
-local function calcAverageStrongestAilment(sources, coef, cap, minimum)
+local function calcAverageStrongestAilment(sources, coef, cap, minimum, hitMinimum, floor)
+	if floor >= cap then
+		return cap, 1
+	end
 	local function probAbove(source, x, lo, hi, effectMod)
 		if hi <= 0 or effectMod <= 0 then
 			return 0
+		end
+		local raised = m_min(hitMinimum * effectMod, cap)
+		if x < raised and raised >= minimum then
+			return 1
 		end
 		local damageNeeded = source.threshold / source.asThough * (x / (coef * effectMod)) ^ 2.5
 		if damageNeeded <= lo then
@@ -91,11 +101,21 @@ local function calcAverageStrongestAilment(sources, coef, cap, minimum)
 		return 0, 0
 	end
 	local uptime = activeAbove(lower)
-	-- E[effect] = lower * P(active >= lower) + integral of P(active > x) from lower to cap (trapezoids)
+	-- E[effect] = integral of P(active > x) from 0 to cap, where P(active > x) is 1 under the floor and
+	-- P(active >= lower) under the lowest effect that can be inflicted; the rest by trapezoids
+	local start = m_max(lower, floor)
+	local average
+	if floor >= lower then
+		average = floor
+		uptime = 1
+	else
+		average = floor + (lower - floor) * uptime
+		uptime = floor > 0 and 1 or uptime
+	end
 	local steps = 400
-	local width = (cap - lower) / steps
-	local average = lower * uptime
-	local previous = uptime
+	local width = (cap - start) / steps
+	local previous = activeAbove(start)
+	lower = start
 	for i = 1, steps do
 		local current = activeAbove(lower + i * width)
 		average = average + width * (previous + current) / 2
@@ -5811,7 +5831,7 @@ function calcs.offence(env, actor, activeSkill)
 		end
 		if sources[1] then
 			local cap = output["Maximum"..ailment] or ailmentData[ailment].max
-			output[ailment.."EffectiveAverage"], output[ailment.."EffectiveUptime"] = calcAverageStrongestAilment(sources, coef, cap, ailmentData[ailment].min or 0)
+			output[ailment.."EffectiveAverage"], output[ailment.."EffectiveUptime"] = calcAverageStrongestAilment(sources, coef, cap, ailmentData[ailment].min or 0, output[ailment.."HitMinimumBase"] or 0, output[ailment.."PermanentEffect"] or 0)
 		end
 	end
 

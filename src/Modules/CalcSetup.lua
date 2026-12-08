@@ -714,7 +714,13 @@ function calcs.initEnv(build, mode, override, specEnv)
 	-- Default effects of non-damaging ailments (see calcs.solveAilmentDefaults), applied exactly as if they had been
 	-- entered in the configuration. Applied after the cached databases are built, so that each value stays local to
 	-- this calculation.
+	env.defaultedAilments = { }
 	if override.ailmentDefaults then
+		for _, entry in ipairs(calcs.ailmentDefaultVars) do
+			if override.ailmentDefaults[entry.value] then
+				env.defaultedAilments[entry.ailment] = true
+			end
+		end
 		local varList = require("Modules.ConfigOptions")
 		for _, varData in ipairs(varList) do
 			local value = varData.var and override.ailmentDefaults[varData.var]
