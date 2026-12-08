@@ -10,6 +10,7 @@ local s_format = string.format
 local m_min = math.min
 local m_ceil = math.ceil
 local m_floor = math.floor
+local m_abs = math.abs
 
 ---@class Calcs
 local calcs = require("Modules.CalcBase")
@@ -100,13 +101,11 @@ calcs.ailmentDefaultVars = ailmentDefaultVars
 ---which makes the crossing unique; otherwise the search restarts from an unaffected enemy (x = 0), whose first crossing
 ---is the one reached in a fight.
 ---@param effectAt fun(x: number): number?, number? @average effect and cap with the ailment at x; nil if not inflicted
+---The value returned is the last one evaluated, so that its calculation can be reused.
 ---@param step number @resolution of the solution
 ---@param start number? @previous solution
 ---@return number? value
 local function solveAilmentFixedPoint(effectAt, step, start)
-	local function round(x)
-		return m_floor(x / step + 0.5) * step
-	end
 	local cap
 	local function gap(x)
 		local effect, maximum = effectAt(x)
@@ -124,8 +123,8 @@ local function solveAilmentFixedPoint(effectAt, step, start)
 		local low, high = 0, cap
 		local xPrev, gPrev
 		for _ = 1, 30 do
-			if round(x + g) == round(x) then
-				return round(x)
+			if m_abs(g) < step then
+				return x
 			end
 			if g >= 0 then
 				low = x
@@ -133,7 +132,7 @@ local function solveAilmentFixedPoint(effectAt, step, start)
 				high = x
 			end
 			if high - low < step then
-				return round(low)
+				return low
 			end
 			local nextX
 			if xPrev and g ~= gPrev then
@@ -154,7 +153,7 @@ local function solveAilmentFixedPoint(effectAt, step, start)
 				return nil
 			end
 		end
-		return round(low)
+		return low
 	end
 	if start and start > 0 then
 		local value, restart = search(start, true)
@@ -173,6 +172,8 @@ end
 ---@param override CalcOverride?
 ---@param start table<string, number>? @previous solution, as a warm start
 ---@return table<string, number>? @effect per configuration variable, nil when no ailment is left to default
+---@return table? @the last calculation (env and cached databases from calcs.initEnv), when it was made with exactly
+---these values and can stand for the final calculation
 function calcs.solveAilmentDefaults(build, override, start)
 	local input = build.configTab.input
 	local active = { }
@@ -184,30 +185,78 @@ function calcs.solveAilmentDefaults(build, override, start)
 	if not active[1] then
 		return nil
 	end
+	-- Start from the previous solution: each ailment is then solved with the others already near their own
 	local values = { }
 	for _, entry in ipairs(active) do
-		values[entry.value] = 0
+		values[entry.value] = start and start[entry.value] or 0
+	end
+	-- The default is a time average, solved to a hundredth of the step the game rounds each effect to
+	local function resolution(entry)
+		return 10 ^ -(data.nonDamagingAilment[entry.ailment].precision or 0) / 100
+	end
+	local last
+	local function sameValues(trial)
+		for var, value in pairs(values) do
+			if trial[var] ~= value then
+				return false
+			end
+		end
+		return true
+	end
+	-- Calculation with the given values; the last one is kept, both to avoid repeating it and to be reused
+	local function evaluate(trial)
+		if last then
+			local repeated = true
+			for var, value in pairs(trial) do
+				if last.values[var] ~= value then
+					repeated = false
+					break
+				end
+			end
+			if repeated then
+				return last.env.player.output
+			end
+		end
+		local trialOverride = copyTable(override or { }, true)
+		trialOverride.ailmentDefaults = trial
+		local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", trialOverride)
+		-- Trigger-source calculations shared by the main and Full DPS passes, should this calculation be reused
+		env.triggerSourceCache = { }
+		calcs.perform(env)
+		last = { values = trial, env = env, cachedPlayerDB = cachedPlayerDB, cachedEnemyDB = cachedEnemyDB, cachedMinionDB = cachedMinionDB }
+		return env.player.output
 	end
 	local function effectAt(entry, x)
 		local trial = copyTable(values, true)
 		trial[entry.value] = x
-		local trialOverride = copyTable(override or { }, true)
-		trialOverride.ailmentDefaults = trial
-		local env = calcs.initEnv(build, "CALCULATOR", trialOverride)
-		calcs.perform(env)
-		local output = env.player.output
+		local output = evaluate(trial)
 		return output[entry.ailment.."EffectiveAverage"], output["Maximum"..entry.ailment] or data.nonDamagingAilment[entry.ailment].max
+	end
+	-- A single calculation gives the average of every ailment: check the previous solution with it first
+	if start then
+		local output = evaluate(copyTable(values, true))
+		local settled = true
+		for _, entry in ipairs(active) do
+			local effect = m_min(output[entry.ailment.."EffectiveAverage"] or 0, output["Maximum"..entry.ailment] or data.nonDamagingAilment[entry.ailment].max)
+			if m_abs(effect - values[entry.value]) >= resolution(entry) then
+				settled = false
+				break
+			end
+		end
+		if settled then
+			return values, last
+		end
 	end
 	for _ = 1, 5 do
 		local changed = false
 		for _, entry in ipairs(active) do
-			-- The default is a time average, solved to a hundredth of the step the game rounds each effect to
-			local step = 10 ^ -(data.nonDamagingAilment[entry.ailment].precision or 0) / 100
-			local value = solveAilmentFixedPoint(function(x) return effectAt(entry, x) end, step, values[entry.value] > 0 and values[entry.value] or (start and start[entry.value]))
-			if (value or 0) ~= values[entry.value] then
-				values[entry.value] = value or 0
+			local step = resolution(entry)
+			local value = solveAilmentFixedPoint(function(x) return effectAt(entry, x) end, step, values[entry.value]) or 0
+			-- A move under the resolution does not call for another round
+			if m_abs(value - values[entry.value]) >= step then
 				changed = true
 			end
+			values[entry.value] = value
 		end
 		if not changed or not active[2] then
 			break
@@ -215,7 +264,10 @@ function calcs.solveAilmentDefaults(build, override, start)
 	end
 	-- A value solved at 0 is kept: the ailment is still defaulted, which tells calcs.perform not to apply minimums of
 	-- your hits as if they were permanent sources
-	return values
+	if last and not sameValues(last.values) then
+		last = nil
+	end
+	return values, last
 end
 
 -- Get calculator for other changes (adding/removing nodes, items, gems, etc)
@@ -237,15 +289,21 @@ function calcs.getMiscCalculator(build)
 	end
 	return function(override, useFullDPS)
 		-- Each compared change is calculated at its own ailment equilibrium
-		local defaults = calcs.solveAilmentDefaults(build, override, baseDefaults)
+		local defaults, solved = calcs.solveAilmentDefaults(build, override, baseDefaults)
 		if defaults then
 			override = copyTable(override or { }, true)
 			override.ailmentDefaults = defaults
 		end
-		local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", override)
-		-- Trigger-source calculations shared by this override's main and Full DPS passes
-		env.triggerSourceCache = { }
-		calcs.perform(env)
+		local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB
+		if solved then
+			-- The solver's last calculation was made with exactly these values: it is this override's calculation
+			env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = solved.env, solved.cachedPlayerDB, solved.cachedEnemyDB, solved.cachedMinionDB
+		else
+			env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", override)
+			-- Trigger-source calculations shared by this override's main and Full DPS passes
+			env.triggerSourceCache = { }
+			calcs.perform(env)
+		end
 		local mainUUID = cacheSkillUUID(env.player.mainSkill, env)
 		local mainEntry = GlobalCache.cachedData["CALCULATOR"][mainUUID]
 		if mainEntry and mainEntry.Env == env then
@@ -557,7 +615,7 @@ function calcs.buildOutput(build, mode)
 		for _, entry in ipairs(ailmentDefaultVars) do
 			local control = build.configTab.varControls[entry.value]
 			if control and control.SetPlaceholder then
-				control:SetPlaceholder(defaults and defaults[entry.value] and s_format("%g", defaults[entry.value]) or "", false)
+				control:SetPlaceholder(defaults and defaults[entry.value] and s_format("%.2f", defaults[entry.value]):gsub("%.?0+$", "") or "", false)
 			end
 		end
 	end

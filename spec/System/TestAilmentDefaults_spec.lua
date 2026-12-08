@@ -33,7 +33,7 @@ describe("Default effect of non-damaging ailments", function()
 	it("shows the solved value as a placeholder", function()
 		rebuild()
 		local control = build.configTab.varControls.conditionShockEffect
-		assert.are.equals(tostring(build.calcsTab.mainOutput.CurrentShock), control.placeholder)
+		assert.is_true(math.abs(tonumber(control.placeholder) - build.calcsTab.mainOutput.CurrentShock) < 0.005)
 	end)
 
 	it("labels the predicted effect, the average hit and the average crit in the Calcs tab breakdown", function()
