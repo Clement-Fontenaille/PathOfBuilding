@@ -167,7 +167,8 @@ end
 ---Default effects of the non-damaging ailments that the configuration sets on the enemy without a value.
 ---The default is the average strongest ailment inflicted by the main skill (calcs.offence, <Ailment>EffectiveAverage),
 ---at the value where it reproduces itself: the ailment makes the hits bigger, which makes the ailment stronger. Each
----calculation (sidebar, Calcs tab, comparisons) is solved at its own equilibrium. Coupled ailments are solved in turn.
+---recalculation is solved once (CalcsTab:BuildOutput), and each comparison at its own equilibrium. Coupled ailments are
+---solved in turn.
 ---@param build Build
 ---@param override CalcOverride?
 ---@param start table<string, number>? @previous solution, as a warm start
@@ -275,7 +276,7 @@ end
 ---@return fun(override?: CalcOverride, useFullDPS?: boolean): Output calcFunc
 ---@return Output output
 function calcs.getMiscCalculator(build)
-	-- Run base calculation pass, with the default ailment effects the sidebar's calculation solved
+	-- Run base calculation pass, with the default ailment effects solved by CalcsTab:BuildOutput
 	local baseDefaults = build.ailmentDefaults
 	local baseOverride = { ailmentDefaults = baseDefaults }
 	local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", baseOverride)
@@ -603,22 +604,8 @@ end
 
 -- Build output for display in the side bar or calcs tab
 function calcs.buildOutput(build, mode)
-	-- Default effects of non-damaging ailments left empty in the configuration, shown as placeholders. They are solved
-	-- once per recalculation, by the sidebar's calculation that CalcsTab:BuildOutput runs first; the Calcs tab and the
-	-- base of comparisons use the same values.
+	-- Default effects of non-damaging ailments left empty in the configuration, solved by CalcsTab:BuildOutput
 	local defaults = build.ailmentDefaults
-	if mode == "MAIN" then
-		defaults = calcs.solveAilmentDefaults(build, nil, build.ailmentDefaults)
-		build.ailmentDefaults = defaults
-	end
-	if mode == "MAIN" and build.configTab.varControls then
-		for _, entry in ipairs(ailmentDefaultVars) do
-			local control = build.configTab.varControls[entry.value]
-			if control and control.SetPlaceholder then
-				control:SetPlaceholder(defaults and defaults[entry.value] and s_format("%.2f", defaults[entry.value]):gsub("%.?0+$", "") or "", false)
-			end
-		end
-	end
 	local override = { ailmentDefaults = defaults }
 
 	-- Build output for selected main skill

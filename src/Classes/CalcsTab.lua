@@ -8,6 +8,7 @@ local ipairs = ipairs
 local t_insert = table.insert
 local m_max = math.max
 local m_floor = math.floor
+local s_format = string.format
 
 local buffModeDropList = {
 	{ label = "Unbuffed", buffMode = "UNBUFFED" },
@@ -454,6 +455,18 @@ function CalcsTabClass:BuildOutput()
 	for _, node in pairs(self.build.spec.nodes) do
 		-- Set default final mod list for all nodes; some may not be set during the main pass
 		node.finalModList = node.modList
+	end
+
+	-- Default effects of non-damaging ailments left empty in the configuration (see calcs.solveAilmentDefaults). They are
+	-- solved once for this recalculation: the sidebar, the Calcs tab and the base of comparisons all use them.
+	self.build.ailmentDefaults = self.calcs.solveAilmentDefaults(self.build, nil, self.build.ailmentDefaults)
+	local varControls = self.build.configTab.varControls
+	for _, entry in ipairs(self.calcs.ailmentDefaultVars) do
+		local control = varControls and varControls[entry.value]
+		if control and control.SetPlaceholder then
+			local value = self.build.ailmentDefaults and self.build.ailmentDefaults[entry.value]
+			control:SetPlaceholder(value and s_format("%.2f", value):gsub("%.?0+$", "") or "", false)
+		end
 	end
 
 	self.mainEnv = self.calcs.buildOutput(self.build, "MAIN")
