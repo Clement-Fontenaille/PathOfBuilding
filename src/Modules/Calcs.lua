@@ -223,8 +223,8 @@ end
 ---@return fun(override?: CalcOverride, useFullDPS?: boolean): Output calcFunc
 ---@return Output output
 function calcs.getMiscCalculator(build)
-	-- Run base calculation pass
-	local baseDefaults = calcs.solveAilmentDefaults(build, nil, build.ailmentDefaults)
+	-- Run base calculation pass, with the default ailment effects the sidebar's calculation solved
+	local baseDefaults = build.ailmentDefaults
 	local baseOverride = { ailmentDefaults = baseDefaults }
 	local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", baseOverride)
 	calcs.perform(env)
@@ -545,9 +545,14 @@ end
 
 -- Build output for display in the side bar or calcs tab
 function calcs.buildOutput(build, mode)
-	-- Default effects of non-damaging ailments left empty in the configuration, shown as placeholders
-	local defaults = calcs.solveAilmentDefaults(build, nil, build.ailmentDefaults)
-	build.ailmentDefaults = defaults
+	-- Default effects of non-damaging ailments left empty in the configuration, shown as placeholders. They are solved
+	-- once per recalculation, by the sidebar's calculation that CalcsTab:BuildOutput runs first; the Calcs tab and the
+	-- base of comparisons use the same values.
+	local defaults = build.ailmentDefaults
+	if mode == "MAIN" then
+		defaults = calcs.solveAilmentDefaults(build, nil, build.ailmentDefaults)
+		build.ailmentDefaults = defaults
+	end
 	if mode == "MAIN" and build.configTab.varControls then
 		for _, entry in ipairs(ailmentDefaultVars) do
 			local control = build.configTab.varControls[entry.value]
