@@ -137,3 +137,53 @@ describe("Default effect of non-damaging ailments with permanent sources and min
 		assert.is_true(math.abs(output.ShockEffectiveAverage - expected) <= 0.01 * expected)
 	end)
 end)
+
+describe("Default effects of coupled non-damaging ailments", function()
+	local function rebuild()
+		build.configTab:BuildModList()
+		runCallback("OnFrame")
+	end
+
+	local function setup(gems, mods, checks)
+		newBuild()
+		build.skillsTab:PasteSocketGroup("Slot: Weapon 1\n"..gems)
+		build.configTab.input.enemyIsBoss = "Pinnacle"
+		build.configTab.input.customMods = mods
+		for _, check in ipairs(checks) do
+			build.configTab.input[check] = true
+		end
+		rebuild()
+	end
+
+	-- Every predicted effect is the effect it inflicts once all of them are applied
+	local function assertSettled(ailments)
+		local output = build.calcsTab.mainOutput
+		assert.is_falsy(build.ailmentDefaultsUnsettled)
+		for _, ailment in ipairs(ailments) do
+			assert.is_true(output["Current"..ailment] > 0)
+			assert.is_true(math.abs(output[ailment.."EffectiveAverage"] - output["Current"..ailment]) < 0.02)
+		end
+	end
+
+	it("settles a Chill that raises the Shock (Bonechill)", function()
+		setup("Arc 20/0  1\nBonechill 20/0  1\n",
+			"Adds 100000 to 300000 Cold Damage to Spells\nAdds 50000 to 150000 Lightning Damage to Spells\nYour Cold Damage can Shock\n20% chance to Shock\n20% chance to Chill",
+			{ "conditionEnemyShocked", "conditionEnemyChilled" })
+		assertSettled({ "Shock", "Chill" })
+		local coupled = build.calcsTab.mainOutput.CurrentShock
+		build.configTab.input.conditionEnemyChilled = false
+		rebuild()
+		assert.is_true(coupled > build.calcsTab.mainOutput.CurrentShock)
+	end)
+
+	it("settles a Scorch that lowers the Shock (Invert the Rules)", function()
+		setup("Arc 20/0  1\nInvert the Rules 20/0  1\n",
+			"Adds 100000 to 300000 Fire Damage to Spells\nAdds 100000 to 300000 Lightning Damage to Spells\n30% chance to Scorch Enemies\n20% chance to Shock",
+			{ "conditionEnemyShocked", "conditionEnemyScorched" })
+		assertSettled({ "Shock", "Scorch" })
+		local coupled = build.calcsTab.mainOutput.CurrentShock
+		build.configTab.input.conditionEnemyScorched = false
+		rebuild()
+		assert.is_true(coupled < build.calcsTab.mainOutput.CurrentShock)
+	end)
+end)

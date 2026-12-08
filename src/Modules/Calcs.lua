@@ -8,6 +8,7 @@ local ipairs = ipairs
 local t_insert = table.insert
 local s_format = string.format
 local m_min = math.min
+local m_max = math.max
 local m_ceil = math.ceil
 local m_floor = math.floor
 local m_abs = math.abs
@@ -168,13 +169,15 @@ end
 ---The default is the average strongest ailment inflicted by the main skill (calcs.offence, <Ailment>EffectiveAverage),
 ---at the value where it reproduces itself: the ailment makes the hits bigger, which makes the ailment stronger. Each
 ---recalculation is solved once (CalcsTab:BuildOutput), and each comparison at its own equilibrium. Coupled ailments are
----solved in turn.
+---solved in turn, until no value moves by more than the resolution; if a round moves them no less than the previous one,
+---the ailments pull against each other and the moves are damped.
 ---@param build Build
 ---@param override CalcOverride?
 ---@param start table<string, number>? @previous solution, as a warm start
 ---@return table<string, number>? @effect per configuration variable, nil when no ailment is left to default
 ---@return table? @the last calculation (env and cached databases from calcs.initEnv), when it was made with exactly
 ---these values and can stand for the final calculation
+---@return boolean @whether the values settled
 function calcs.solveAilmentDefaults(build, override, start)
 	local input = build.configTab.input
 	local active = { }
@@ -184,7 +187,7 @@ function calcs.solveAilmentDefaults(build, override, start)
 		end
 	end
 	if not active[1] then
-		return nil
+		return nil, nil, true
 	end
 	-- Start from the previous solution: each ailment is then solved with the others already near their own
 	local values = { }
@@ -245,30 +248,39 @@ function calcs.solveAilmentDefaults(build, override, start)
 			end
 		end
 		if settled then
-			return values, last
+			return values, last, true
 		end
 	end
-	for _ = 1, 5 do
-		local changed = false
+	-- Each round solves every ailment with the others at their current values. A single ailment is settled by its own
+	-- solve. Coupled ailments settle when no value moves by a full resolution step; a round that moves them no less than
+	-- the previous one means they pull against each other, so each value then only goes part of the way to its solution
+	-- (half, then a quarter...), which averages the values of the last rounds.
+	local settled = not active[2]
+	local damping, lastMove = 1, nil
+	for _ = 1, 20 do
+		local move = 0
 		for _, entry in ipairs(active) do
 			local step = resolution(entry)
-			local value = solveAilmentFixedPoint(function(x) return effectAt(entry, x) end, step, values[entry.value]) or 0
-			-- A move under the resolution does not call for another round
-			if m_abs(value - values[entry.value]) >= step then
-				changed = true
-			end
-			values[entry.value] = value
+			local current = values[entry.value]
+			local value = solveAilmentFixedPoint(function(x) return effectAt(entry, x) end, step, current) or 0
+			move = m_max(move, m_abs(value - current) / step)
+			values[entry.value] = current + damping * (value - current)
 		end
-		if not changed or not active[2] then
+		if not active[2] or move < 1 then
+			settled = true
 			break
 		end
+		if lastMove and move >= lastMove then
+			damping = damping / 2
+		end
+		lastMove = move
 	end
 	-- A value solved at 0 is kept: the ailment is still defaulted, which tells calcs.perform not to apply minimums of
 	-- your hits as if they were permanent sources
 	if last and not sameValues(last.values) then
 		last = nil
 	end
-	return values, last
+	return values, last, settled
 end
 
 -- Get calculator for other changes (adding/removing nodes, items, gems, etc)

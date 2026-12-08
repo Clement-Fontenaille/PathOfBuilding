@@ -5642,6 +5642,7 @@ function calcs.offence(env, actor, activeSkill)
 						breakdown[ailment.."DPS"].footer = s_format("^8(ailment threshold is about equal to life, except on bosses that have specific ailment thresholds)\n(the above table shows that when the enemy has X ailment threshold, you ^8%s for Y)", ailment:lower())
 							..(atEnemy[1] and s_format("\n(avg. hit, avg. crit: the %s of your average non-crit and crit against the enemy's threshold;\navg. damage: the %s of your average damage, crits included)", ailment:lower(), ailment:lower()) or "")
 							..(defaulted and s_format("\n(predicted: the effect is left empty in the Configuration tab, so the current %s is the average strongest\n%s your main skill inflicts, at the value where it reproduces itself, and at least that of permanent sources)", ailment:lower(), ailment:lower()) or "")
+							..((defaulted and env.build.ailmentDefaultsUnsettled) and "\n^1(the predicted ailments did not settle: they pull against each other; enter a value to set it)" or "")
 						breakdown[ailment.."DPS"].rowList = { }
 						breakdown[ailment.."DPS"].colList = {
 							{ label = "Ailment Threshold", key = "thresh" },

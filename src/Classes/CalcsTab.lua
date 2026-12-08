@@ -459,7 +459,9 @@ function CalcsTabClass:BuildOutput()
 
 	-- Default effects of non-damaging ailments left empty in the configuration (see calcs.solveAilmentDefaults). They are
 	-- solved once for this recalculation: the sidebar, the Calcs tab and the base of comparisons all use them.
-	self.build.ailmentDefaults = self.calcs.solveAilmentDefaults(self.build, nil, self.build.ailmentDefaults)
+	local defaults, _, settled = self.calcs.solveAilmentDefaults(self.build, nil, self.build.ailmentDefaults)
+	self.build.ailmentDefaults = defaults
+	self.build.ailmentDefaultsUnsettled = not settled
 	local varControls = self.build.configTab.varControls
 	for _, entry in ipairs(self.calcs.ailmentDefaultVars) do
 		local control = varControls and varControls[entry.value]
