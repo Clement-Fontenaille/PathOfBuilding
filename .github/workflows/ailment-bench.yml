@@ -1,0 +1,52 @@
+name: Ailment defaults benchmark
+# Measures the cost of predicted ailment defaults on the builds of bench/builds (see TEST.md), one job per build,
+# then consolidates the results into a Markdown and HTML report (artifact "bench-report" and the run summary).
+on:
+  push:
+    branches: [ 'test/**' ]
+  workflow_dispatch:
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    container: ghcr.io/pathofbuildingcommunity/pathofbuilding-tests:latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [ "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16" ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run benchmark
+        env:
+          BENCH_BUILD: ${{ matrix.build }}
+        run: busted --lua=luajit -r bench
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.build }}
+          path: bench-results/
+          if-no-files-found: warn
+  report:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: bench-results
+          merge-multiple: true
+      - name: Consolidate
+        run: python3 bench/report.py bench-results report "${{ github.ref_name }}" "${{ github.sha }}" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      - name: Show in summary
+        run: cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-report
+          path: report/
