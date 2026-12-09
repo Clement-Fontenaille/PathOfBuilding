@@ -26,7 +26,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: bench-${{ matrix.build }}
+          name: bench-build-${{ matrix.build }}
           path: bench-results/
           if-no-files-found: warn
   report:
@@ -45,7 +45,7 @@ jobs:
       - name: Download results
         uses: actions/download-artifact@v4
         with:
-          pattern: bench-*
+          pattern: bench-build-*
           path: bench-results
           merge-multiple: true
       - name: Report for this branch
