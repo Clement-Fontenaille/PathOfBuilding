@@ -195,7 +195,10 @@ def single(results_dir, out_dir, branch="", commit="", run_url=""):
         for name in sorted(os.listdir(results_dir)):
             if name.endswith(".json"):
                 with open(os.path.join(results_dir, name), encoding="utf-8") as f:
-                    records.append(json.load(f))
+                    record = json.load(f)
+                # Only the result of one build has an id and a skill
+                if isinstance(record, dict) and "id" in record and "skill" in record:
+                    records.append(record)
     with_trace = any(trace_of(r, "uniques") for r in records)
     title = f"Ailment defaults benchmark: {branch}"
     blocks = [heading(1, title), para(
