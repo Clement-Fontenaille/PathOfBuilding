@@ -105,8 +105,9 @@ calcs.ailmentDefaultVars = ailmentDefaultVars
 ---The value returned is the last one evaluated, so that its calculation can be reused.
 ---@param step number @resolution of the solution
 ---@param start number? @previous solution
+---@param hint table? @{ x, g }: a nearby result, used only for the slope of the first secant step from `start`
 ---@return number? value
-local function solveAilmentFixedPoint(effectAt, step, start)
+local function solveAilmentFixedPoint(effectAt, step, start, hint)
 	local cap
 	local function gap(x)
 		local effect, maximum = effectAt(x)
@@ -116,13 +117,16 @@ local function solveAilmentFixedPoint(effectAt, step, start)
 		cap = maximum
 		return m_min(effect, maximum) - x
 	end
-	local function search(x, warm)
+	local function search(x, warm, seed)
 		local g = gap(x)
 		if not g then
 			return nil
 		end
 		local low, high = 0, cap
 		local xPrev, gPrev
+		if seed and seed.x ~= x then
+			xPrev, gPrev = seed.x, seed.g
+		end
 		for _ = 1, 30 do
 			if m_abs(g) < step then
 				return x
@@ -138,7 +142,7 @@ local function solveAilmentFixedPoint(effectAt, step, start)
 			local nextX
 			if xPrev and g ~= gPrev then
 				-- g = effect - x: a non-negative slope of g means the effect grows at least as fast as x
-				if warm and (g - gPrev) / (x - xPrev) >= 0 then
+				if warm and not seed and (g - gPrev) / (x - xPrev) >= 0 then
 					return nil, true
 				end
 				nextX = x - g * (x - xPrev) / (g - gPrev)
@@ -148,7 +152,7 @@ local function solveAilmentFixedPoint(effectAt, step, start)
 			if not (nextX > low and nextX <= high) then
 				nextX = (low + high) / 2
 			end
-			xPrev, gPrev, x = x, g, nextX
+			xPrev, gPrev, x, seed = x, g, nextX, nil
 			g = gap(x)
 			if not g then
 				return nil
@@ -157,7 +161,7 @@ local function solveAilmentFixedPoint(effectAt, step, start)
 		return low
 	end
 	if start and start > 0 then
-		local value, restart = search(start, true)
+		local value, restart = search(start, true, hint)
 		if not restart then
 			return value
 		end
@@ -207,18 +211,21 @@ function calcs.solveAilmentDefaults(build, override, start)
 		end
 		return true
 	end
-	-- Calculation with the given values; the last one is kept, both to avoid repeating it and to be reused
+	-- Calculation with the given values. Every calculation of this solve is kept, so that returning to one costs
+	-- nothing; the last one can also stand for the final calculation.
+	local evaluated = { }
 	local function evaluate(trial)
-		if last then
+		for _, done in ipairs(evaluated) do
 			local repeated = true
 			for var, value in pairs(trial) do
-				if last.values[var] ~= value then
+				if done.values[var] ~= value then
 					repeated = false
 					break
 				end
 			end
 			if repeated then
-				return last.env.player.output
+				last = done
+				return done.env.player.output
 			end
 		end
 		local trialOverride = copyTable(override or { }, true)
@@ -228,6 +235,7 @@ function calcs.solveAilmentDefaults(build, override, start)
 		env.triggerSourceCache = { }
 		calcs.perform(env)
 		last = { values = trial, env = env, cachedPlayerDB = cachedPlayerDB, cachedEnemyDB = cachedEnemyDB, cachedMinionDB = cachedMinionDB }
+		t_insert(evaluated, last)
 		return env.player.output
 	end
 	local function effectAt(entry, x)
@@ -236,19 +244,62 @@ function calcs.solveAilmentDefaults(build, override, start)
 		local output = evaluate(trial)
 		return output[entry.ailment.."EffectiveAverage"], output["Maximum"..entry.ailment] or data.nonDamagingAilment[entry.ailment].max
 	end
-	-- A single calculation gives the average of every ailment: check the previous solution with it first
-	if start then
-		local output = evaluate(copyTable(values, true))
-		local settled = true
+	-- A single calculation gives the average of every ailment, so every ailment moves at each calculation: each takes a
+	-- secant step on its own last two results, the others having moved too, so that their effect on it is measured at
+	-- each step. The first calculation checks the previous solution. The largest remaining move, as a share of each
+	-- ailment's cap (a scale common to all ailments), must shrink at every calculation; otherwise, or after 12 steps,
+	-- the ailments are solved in turn below, from the closest values found and seeded with the last two results.
+	local function gaps(output)
+		local gap, worst, settledAll = { }, 0, true
 		for _, entry in ipairs(active) do
-			local effect = m_min(output[entry.ailment.."EffectiveAverage"] or 0, output["Maximum"..entry.ailment] or data.nonDamagingAilment[entry.ailment].max)
-			if m_abs(effect - values[entry.value]) >= resolution(entry) then
-				settled = false
-				break
+			local cap = output["Maximum"..entry.ailment] or data.nonDamagingAilment[entry.ailment].max
+			gap[entry.value] = m_min(output[entry.ailment.."EffectiveAverage"] or 0, cap) - values[entry.value]
+			worst = m_max(worst, m_abs(gap[entry.value]) / cap)
+			if m_abs(gap[entry.value]) >= resolution(entry) then
+				settledAll = false
 			end
 		end
-		if settled then
+		return gap, worst, settledAll
+	end
+	local hints = { }
+	do
+		local gap, worst, settledAll = gaps(evaluate(copyTable(values, true)))
+		if settledAll then
 			return values, last, true
+		end
+		local previous = { }
+		for step = 1, 12 do
+			local nextValues = { }
+			for _, entry in ipairs(active) do
+				local x, g = values[entry.value], gap[entry.value]
+				local before = previous[entry.value]
+				local nextX = x + g
+				if before and g ~= before.g then
+					nextX = x - g * (x - before.x) / (g - before.g)
+				end
+				nextValues[entry.value] = m_max(nextX, 0)
+				previous[entry.value] = { x = x, g = g }
+			end
+			local kept = copyTable(values, true)
+			values = nextValues
+			local nextGap, nextWorst, nextSettled = gaps(evaluate(copyTable(values, true)))
+			if nextSettled then
+				return values, last, true
+			end
+			if nextWorst >= worst then
+				-- Restart from the better point (already calculated), seeded with the slope through the other
+				for _, entry in ipairs(active) do
+					hints[entry.value] = { x = values[entry.value], g = nextGap[entry.value] }
+				end
+				values = kept
+				break
+			end
+			if step == 12 then
+				for _, entry in ipairs(active) do
+					hints[entry.value] = { x = previous[entry.value].x, g = previous[entry.value].g }
+				end
+			end
+			gap, worst = nextGap, nextWorst
 		end
 	end
 	-- Each round solves every ailment with the others at their current values. A single ailment is settled by its own
@@ -262,7 +313,8 @@ function calcs.solveAilmentDefaults(build, override, start)
 		for _, entry in ipairs(active) do
 			local step = resolution(entry)
 			local current = values[entry.value]
-			local value = solveAilmentFixedPoint(function(x) return effectAt(entry, x) end, step, current) or 0
+			local value = solveAilmentFixedPoint(function(x) return effectAt(entry, x) end, step, current, hints[entry.value]) or 0
+			hints[entry.value] = nil
 			move = m_max(move, m_abs(value - current) / step)
 			values[entry.value] = current + damping * (value - current)
 		end
