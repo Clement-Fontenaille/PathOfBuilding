@@ -169,6 +169,29 @@ local function solveAilmentFixedPoint(effectAt, step, start, hint)
 	return (search(0, false))
 end
 
+-- Trace for the benchmark (test/ailment-cap4-trace): what stopping after 4 fused steps would save, and what it would
+-- cost in precision. It does not change any result.
+local trace
+_G.AILMENT_TRACE = {
+	reset = function()
+		trace = { solves = 0, spent = 0, capped = 0, errors = { }, dps = { } }
+	end,
+	summary = function()
+		local function quantile(list, q)
+			if not list[1] then
+				return 0
+			end
+			table.sort(list)
+			return list[m_max(1, m_ceil(#list * q))]
+		end
+		local errors, dps = copyTable(trace.errors, true), copyTable(trace.dps, true)
+		return s_format("4-step stop: %d solves, %d -> %d evaluations (-%.1f%%); %d solves cut short: error median %.3f, max %.3f point; DPS median %.3f%%, 95th percentile %.3f%%, max %.3f%%",
+			trace.solves, trace.spent, trace.capped, trace.spent > 0 and (1 - trace.capped / trace.spent) * 100 or 0,
+			#errors, quantile(errors, 0.5), quantile(errors, 1), quantile(dps, 0.5) * 100, quantile(dps, 0.95) * 100, quantile(dps, 1) * 100)
+	end,
+}
+_G.AILMENT_TRACE.reset()
+
 ---Default effects of the non-damaging ailments that the configuration sets on the enemy without a value.
 ---The default is the average strongest ailment inflicted by the main skill (calcs.offence, <Ailment>EffectiveAverage),
 ---at the value where it reproduces itself: the ailment makes the hits bigger, which makes the ailment stronger. Each
@@ -261,10 +284,54 @@ function calcs.solveAilmentDefaults(build, override, start)
 		end
 		return gap, worst, settledAll
 	end
+	-- Trace: the fused points calculated, and what a stop after 4 fused steps would have returned (the closest of the
+	-- first five points) against the final value
+	local path = { }
+	local function find(vals)
+		for _, done in ipairs(evaluated) do
+			local same = true
+			for var, value in pairs(vals) do
+				if done.values[var] ~= value then
+					same = false
+					break
+				end
+			end
+			if same then
+				return done
+			end
+		end
+	end
+	local function record(finalValues)
+		local spent = #evaluated
+		trace.solves = trace.solves + 1
+		trace.spent = trace.spent + spent
+		trace.capped = trace.capped + m_min(spent, 5)
+		if spent <= 5 or not path[1] then
+			return
+		end
+		local best
+		for i = 1, m_min(5, #path) do
+			if not best or path[i].worst < best.worst then
+				best = path[i]
+			end
+		end
+		local err = 0
+		for var, value in pairs(finalValues) do
+			err = m_max(err, m_abs(best.values[var] - value))
+		end
+		t_insert(trace.errors, err)
+		local final, stopped = find(finalValues), find(best.values)
+		if final and stopped then
+			local a, b = stopped.env.player.output.CombinedDPS or 0, final.env.player.output.CombinedDPS or 0
+			t_insert(trace.dps, b ~= 0 and m_abs(a / b - 1) or 0)
+		end
+	end
 	local hints = { }
 	do
 		local gap, worst, settledAll = gaps(evaluate(copyTable(values, true)))
+		t_insert(path, { values = copyTable(values, true), worst = worst })
 		if settledAll then
+			record(values)
 			return values, last, true
 		end
 		local previous = { }
@@ -283,7 +350,9 @@ function calcs.solveAilmentDefaults(build, override, start)
 			local kept = copyTable(values, true)
 			values = nextValues
 			local nextGap, nextWorst, nextSettled = gaps(evaluate(copyTable(values, true)))
+			t_insert(path, { values = copyTable(values, true), worst = nextWorst })
 			if nextSettled then
+				record(values)
 				return values, last, true
 			end
 			if nextWorst >= worst then
@@ -329,6 +398,7 @@ function calcs.solveAilmentDefaults(build, override, start)
 	end
 	-- A value solved at 0 is kept: the ailment is still defaulted, which tells calcs.perform not to apply minimums of
 	-- your hits as if they were permanent sources
+	record(values)
 	if last and not sameValues(last.values) then
 		last = nil
 	end

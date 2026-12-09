@@ -1,29 +1,28 @@
-# test/ailment-fused
+# test/ailment-cap4-trace
 
-Benchmark branch for the default effects of non-damaging ailments (branch `ailment-default-effect`, PR to `dev`). It is not meant to be merged. Compare its reports with `test/ailment-in-turn`, the reference.
+Benchmark branch for the default effects of non-damaging ailments (branch `ailment-default-effect`, PR to `dev`). It is not meant to be merged.
 
 ## What this branch tests
 
-Same fixed point x = F(x) as the reference, with a different way of solving several ailments at once.
+A trade-off, not an adopted change: stopping the solver after 4 fused steps and returning the best point found, instead of solving to the resolution.
 
-In the reference, ailments are solved in turn: each evaluation of the build only moves one ailment, although it gives the average of all of them. Here, every evaluation moves every ailment:
+The solver is the one of `test/ailment-fused`, unchanged, so the results match it. A trace runs alongside and records, for every solve:
 
-1. The first evaluation checks the previous solution. If no ailment moves by 1/100 of the game's step, it is the answer.
-2. Otherwise each ailment takes a step from its own last results: x + (F(x) − x) on the first step, then a secant through its last two results. The other ailments have moved too, so their effect on it is measured at each step, but not modelled.
-3. The largest remaining move, as a share of each ailment's cap, must shrink at every step. A share of the cap is used because ailments are solved to very different resolutions (Brittle to a ten-thousandth of a point, Scorch to a hundredth), which would otherwise skew the comparison.
-4. If it does not shrink, or after 12 steps, the reference method takes over: ailments solved in turn, starting from the closest values found, with the slope through the last two results for the first secant step. The final value is the same as the reference, to the resolution.
+- **the gain:** the evaluations the solve actually spent, and what it would have spent stopping after the check and 4 fused steps (5 evaluations at most);
+- **the cost:** for every solve that stopping would have cut short, the distance between the best of its first five points and the final value, in ailment points and in DPS.
 
-Every evaluation of a solve is kept, so returning to one costs nothing.
+Where the fused loop falls back to solving in turn before its 4th step, the fused steps it did not take are unknown. The best point already calculated is used, so the measured error can overstate what a real 4-step stop would give.
 
 ## What the benchmark measures
 
-See `test/ailment-in-turn`: same builds, same measures, counts of `calcs.perform` calls with the ailments typed in and left empty. A difference from the reference comes only from the solving method.
+See `test/ailment-in-turn` for the builds and the cost measures. The report adds a trace column for the uniques list, and the job logs give the trace for the node power map:
+
+`4-step stop: <solves>, <spent> -> <with the stop> evaluations (-x %); <n> solves cut short: error median / max (point); DPS median / 95th percentile / max`
 
 ## Expected
 
-Locally, on the costliest builds, the uniques list went from ×3.76 to ×3.03 (Mogg_), ×2.71 to ×2.29 (Silent_Covens) and ×2.78 to ×2.47 (맞으면하앙). Most comparisons settle in 1 to 3 fused steps. Falling back happens mostly on builds with rounding plateaus, where a secant step jumps between two integer effects.
+Locally, the stop saved almost nothing: from 0 to a few evaluations out of thousands. The few solves it cut short could be off by one rounding plateau of the game, up to 2.5–3.9 % DPS on the builds where that plateau weighs most.
 
-## Open questions
+## Open question
 
-- Is the gain worth a second solving path in the PR?
-- The fallback is what settles plateau oscillations. Is there a fused step that handles plateaus directly?
+Is there any build where the stop saves enough to be worth a bounded loss of precision, and a warning when it happens?
