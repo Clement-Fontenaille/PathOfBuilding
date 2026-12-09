@@ -5,8 +5,8 @@
 --   slot), once with the predicted values typed in (no prediction, PoB's usual cost) and once left empty (predicted).
 -- Costs are counted, not timed: calls to calcs.perform, per comparison and in total, and evaluations made by the solver.
 -- The predicted values are also recorded against an Uber boss.
--- BENCH_BUILD selects one build file of bench/builds (all of them by default). Results go to stdout and, on GitHub
--- Actions, to the job summary.
+-- BENCH_BUILD selects one build file of bench/builds (all of them by default). Results go to a JSON file per build,
+-- read by bench/report.py, and a line per build to stdout.
 
 local calcs = require("Modules.CalcBase")
 local mainObject = __mainObject__.main
@@ -30,16 +30,9 @@ local builds = {
 	["16"] = "CrackelingCovenCraven - Elementalist",
 }
 
-local summaryPath = os.getenv("GITHUB_STEP_SUMMARY")
+-- The job log gets a line per build; the run summary only shows the consolidated report
 local function report(line)
 	print(line)
-	if summaryPath then
-		local f = io.open(summaryPath, "a")
-		if f then
-			f:write(line, "\n")
-			f:close()
-		end
-	end
 end
 
 -- Minimal JSON encoder for the result files

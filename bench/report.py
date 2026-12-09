@@ -219,7 +219,16 @@ def single(results_dir, out_dir, branch="", commit="", run_url=""):
 
 
 # Several branches
+BRANCH_ORDER = ["ailment-in-turn", "ailment-fused"]
+
+
+def branch_rank(label):
+    # The reference first, then the fused loop, then the others by name
+    return (BRANCH_ORDER.index(label) if label in BRANCH_ORDER else len(BRANCH_ORDER), label)
+
+
 def compare(out_dir, inputs):
+    inputs = sorted(inputs, key=lambda pair: branch_rank(pair[0]))
     runs = []
     for label, path in inputs:
         with open(path, encoding="utf-8") as f:
