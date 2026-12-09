@@ -107,7 +107,7 @@ local function countCall(stats, label, cost)
 	stats.histogram[key] = (stats.histogram[key] or 0) + 1
 	table.insert(stats.costliest, { label = label, cost = cost })
 	table.sort(stats.costliest, function(a, b) return a.cost > b.cost end)
-	if #stats.costliest > 10 then
+	if #stats.costliest > 20 then
 		table.remove(stats.costliest)
 	end
 end
@@ -150,7 +150,9 @@ local function measureNodePower()
 	local calcFunc = tab.miscCalculator[1]
 	tab.miscCalculator[1] = wrapCalcFunc(calcFunc, stats, nodeLabel)
 	resetCounters()
+	local started = os.clock()
 	tab:PowerBuilder()
+	stats.seconds = os.clock() - started
 	tab.miscCalculator[1] = calcFunc
 	stats.performs = performs
 	return stats
@@ -171,6 +173,7 @@ local function measureUniques()
 	local current
 	local calcFunc = wrapCalcFunc(build.calcsTab:GetMiscCalculator(), stats, function() return current end)
 	resetCounters()
+	local started = os.clock()
 	for _, item in ipairs(items) do
 		for _, slotName in ipairs(slotNames) do
 			local slot = build.itemsTab.slots[slotName]
@@ -182,19 +185,36 @@ local function measureUniques()
 			end
 		end
 	end
+	stats.seconds = os.clock() - started
 	stats.performs = performs
 	return stats
 end
 
+-- Predicted value of each ailment the main skill inflicts, with what it is made of. Solved from scratch (no previous
+-- solution), so the solver's evaluations are those of a first calculation of the build.
 local function predictedValues()
+	build.ailmentDefaults = nil
+	resetCounters()
+	rebuild()
+	local coldEvaluations = solverEvaluations
 	local output = build.calcsTab.mainOutput
-	local values = { }
+	local hand = output.MainHand or output
+	local values, ailments = { }, { }
 	for _, entry in ipairs(calcs.ailmentDefaultVars) do
-		if output[entry.ailment .. "EffectiveAverage"] then
-			values[entry.ailment] = build.ailmentDefaults and build.ailmentDefaults[entry.value] or 0
+		local a = entry.ailment
+		if output[a .. "EffectiveAverage"] then
+			values[a] = build.ailmentDefaults and build.ailmentDefaults[entry.value] or 0
+			ailments[a] = {
+				value = values[a], average = output[a .. "EffectiveAverage"], uptime = output[a .. "EffectiveUptime"],
+				cap = output["Maximum" .. a], floor = output[a .. "PermanentEffect"], hitMinimum = output[a .. "HitMinimumBase"],
+				duration = hand[a .. "Duration"] or output[a .. "Duration"],
+				chanceOnHit = hand[a .. "ChanceOnHit"] or output[a .. "ChanceOnHit"],
+				chanceOnCrit = hand[a .. "ChanceOnCrit"] or output[a .. "ChanceOnCrit"],
+				effectMod = hand[a .. "EffectMod"] or output[a .. "EffectMod"],
+			}
 		end
 	end
-	return values, output.CombinedDPS or 0, build.ailmentDefaultsUnsettled or false
+	return values, output.CombinedDPS or 0, build.ailmentDefaultsUnsettled or false, ailments, coldEvaluations, output.CritChance or hand.CritChance
 end
 
 local function benchBuild(id)
@@ -210,17 +230,15 @@ local function benchBuild(id)
 
 	-- Predicted values against an Uber and a Pinnacle boss
 	input.enemyIsBoss = "Uber"
-	rebuild()
-	local uberValues, uberDPS, uberUnsettled = predictedValues()
+	local uberValues, uberDPS, uberUnsettled, uberAilments, uberCold, uberCrit = predictedValues()
 	input.enemyIsBoss = "Pinnacle"
-	rebuild()
-	local pinnacleValues, pinnacleDPS, pinnacleUnsettled = predictedValues()
+	local pinnacleValues, pinnacleDPS, pinnacleUnsettled, pinnacleAilments, pinnacleCold, pinnacleCrit = predictedValues()
 
 	local skill = build.calcsTab.mainEnv.player.mainSkill.activeEffect.grantedEffect.name
 	local record = {
 		id = id, name = builds[id] or id, skill = skill,
-		pinnacle = { predicted = pinnacleValues, dps = pinnacleDPS, unsettled = pinnacleUnsettled },
-		uber = { predicted = uberValues, dps = uberDPS, unsettled = uberUnsettled },
+		pinnacle = { predicted = pinnacleValues, dps = pinnacleDPS, unsettled = pinnacleUnsettled, ailments = pinnacleAilments, coldEvaluations = pinnacleCold, critChance = pinnacleCrit },
+		uber = { predicted = uberValues, dps = uberDPS, unsettled = uberUnsettled, ailments = uberAilments, coldEvaluations = uberCold, critChance = uberCrit },
 	}
 
 	-- Costs, with the Pinnacle predictions typed in, then left empty
