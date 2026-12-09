@@ -176,6 +176,21 @@ _G.AILMENT_TRACE = {
 	reset = function()
 		trace = { solves = 0, spent = 0, capped = 0, errors = { }, dps = { } }
 	end,
+	data = function()
+		local function quantile(list, q)
+			if not list[1] then
+				return 0
+			end
+			local sorted = copyTable(list, true)
+			table.sort(sorted)
+			return sorted[m_max(1, m_ceil(#sorted * q))]
+		end
+		return {
+			solves = trace.solves, spent = trace.spent, capped = trace.capped, cut = #trace.errors,
+			errorMedian = quantile(trace.errors, 0.5), errorMax = quantile(trace.errors, 1),
+			dpsMedian = quantile(trace.dps, 0.5), dps95 = quantile(trace.dps, 0.95), dpsMax = quantile(trace.dps, 1),
+		}
+	end,
 	summary = function()
 		local function quantile(list, q)
 			if not list[1] then

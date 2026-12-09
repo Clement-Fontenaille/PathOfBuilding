@@ -15,9 +15,11 @@ Where the fused loop falls back to solving in turn before its 4th step, the fuse
 
 ## What the benchmark measures
 
-See `test/ailment-in-turn` for the builds and the cost measures. The report adds a trace column for the uniques list, and the job logs give the trace for the node power map:
+See `test/ailment-in-turn` for the builds and the cost measures. The trace adds:
 
-`4-step stop: <solves>, <spent> -> <with the stop> evaluations (-x %); <n> solves cut short: error median / max (point); DPS median / 95th percentile / max`
+- in the overview of `report.md` / `report.html`: for the uniques list, the evaluations a 4-step stop would save, the number of solves it would cut short, and the largest DPS error it would cause;
+- in the section of each build: the same for the node power map and the uniques list, with the error in ailment points (median, max) and in DPS (median, 95th percentile, max);
+- in `compare.md` / `compare.html`: a table of the trade-off per build.
 
 ## Expected
 
