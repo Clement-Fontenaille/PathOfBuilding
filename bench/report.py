@@ -2,6 +2,8 @@
 
   report.py single <results dir> <output dir> [branch] [commit] [run url]
       One branch: an overview table, then a detailed section per build. Reads one JSON per build.
+  report.py details <results dir>
+      The detailed section of each build in the directory, in Markdown on stdout (for a build job's summary).
   report.py compare <output dir> <label>=<results.json> [<label>=<results.json> ...]
       Several branches side by side: an overview table, then the details per build. Reads the results.json files
       written by "single".
@@ -152,28 +154,66 @@ def overview(records, with_trace):
     return table(header, rows, numeric=(4, 5, 6, 7))
 
 
+def fmt_num(x, digits=2, suffix=""):
+    return f"{x:.{digits}f}{suffix}" if isinstance(x, (int, float)) else "-"
+
+
+def ailment_table(r):
+    rows = []
+    for target in ("pinnacle", "uber"):
+        t = r.get(target) or {}
+        for a in AILMENT_ORDER:
+            d = (t.get("ailments") or {}).get(a)
+            if not d:
+                continue
+            rows.append([target.capitalize(), a, fmt_num(d.get("value")), fmt_num(d.get("average"), 3),
+                         fmt_num((d.get("uptime") or 0) * 100, 1, " %") if isinstance(d.get("uptime"), (int, float)) else "-",
+                         fmt_num(d.get("cap"), 0), fmt_num(d.get("floor")), fmt_num(d.get("hitMinimum")),
+                         fmt_num(d.get("duration"), 2, " s"), fmt_num(d.get("chanceOnHit"), 0, " %"),
+                         fmt_num(d.get("chanceOnCrit"), 0, " %"), fmt_num(d.get("effectMod"), 2)])
+    if not rows:
+        return None
+    return table(["Target", "Ailment", "Predicted", "Average at the prediction", "Time affected", "Cap",
+                  "Permanent floor", "Hit minimum (base)", "Duration", "Chance on hit", "Chance on crit",
+                  "Effect modifier"], rows, numeric=tuple(range(2, 12)))
+
+
+def histogram_text(stats):
+    hist = stats.get("histogram") or {}
+    return "  ".join(f"{k} calls: {hist[k]}" for k in sorted(hist, key=int)) or "-"
+
+
 def details(r):
     blocks = [heading(3, f"{r['id']} {r['name']}")]
     pin, uber = r.get("pinnacle") or {}, r.get("uber") or {}
     blocks.append(para(
-        f"Main skill: {r['skill']}. Pinnacle: {fmt_ailments(pin.get('predicted'))}, DPS {fmt_dps(pin.get('dps'))}"
-        f"{' (did not settle)' if pin.get('unsettled') else ''}. Uber: {fmt_ailments(uber.get('predicted'))}, "
-        f"DPS {fmt_dps(uber.get('dps'))}{' (did not settle)' if uber.get('unsettled') else ''}."))
+        f"Main skill: {r['skill']}. Pinnacle: {fmt_ailments(pin.get('predicted'))}, DPS {fmt_dps(pin.get('dps'))}, "
+        f"crit chance {fmt_num(pin.get('critChance'), 1, ' %')}"
+        f"{' (did not settle)' if pin.get('unsettled') else ''}; solved from scratch in "
+        f"{pin.get('coldEvaluations', '-')} perform calls. Uber: {fmt_ailments(uber.get('predicted'))}, "
+        f"DPS {fmt_dps(uber.get('dps'))}{' (did not settle)' if uber.get('unsettled') else ''}; solved from scratch "
+        f"in {uber.get('coldEvaluations', '-')} perform calls."))
+    at = ailment_table(r)
+    if at:
+        blocks.append(at)
     rows = []
     for mode in ("typed", "predicted"):
         for part, label in (("node", "Node power"), ("uniques", "Uniques list")):
             s = mode_part(r, mode, part)
             rows.append([mode, label, fmt_int(s.get("calls")), fmt_int(s.get("performs")),
-                         f"{s['performs'] / s['calls']:.2f}" if s.get("calls") else "-",
-                         fmt_int(s.get("solverEvaluations")), fmt_int(s.get("solves")), str(s.get("unsettled", 0))])
-    blocks.append(table(["Mode", "Measure", "Comparisons", "Perform calls", "Per comparison", "Solver evaluations",
-                         "Solves", "Unsettled"], rows, numeric=(2, 3, 4, 5, 6, 7)))
+                         f"{s['performs'] / s['calls']:.2f}" if s.get("calls") else "-", str(max_cost(s)),
+                         fmt_int(s.get("solverEvaluations")), fmt_int(s.get("solves")), str(s.get("unsettled", 0)),
+                         fmt_num(s.get("seconds"), 1, " s")])
+    blocks.append(table(["Mode", "Measure", "Comparisons", "Perform calls", "Per comparison", "Costliest",
+                         "Solver perform calls", "Solves", "Unsettled", "Time (indicative)"], rows,
+                        numeric=(2, 3, 4, 5, 6, 7, 8, 9)))
+    hrows = []
+    for part, label in (("node", "Node power"), ("uniques", "Uniques list")):
+        for mode in ("typed", "predicted"):
+            hrows.append([label, mode, histogram_text(mode_part(r, mode, part))])
+    blocks.append(table(["Measure", "Mode", "Comparisons by perform calls"], hrows))
     for part, label in (("node", "node power"), ("uniques", "uniques list")):
         s = mode_part(r, "predicted", part)
-        hist = s.get("histogram") or {}
-        if hist:
-            dist = "  ".join(f"{k} calls: {hist[k]}" for k in sorted(hist, key=int))
-            blocks.append(para(f"Perform calls per comparison, {label}, predicted: {dist}."))
         costliest = s.get("costliest") or []
         if costliest:
             blocks.append(table([f"Costliest comparisons, {label}", "Perform calls"],
@@ -189,7 +229,7 @@ def details(r):
     return blocks
 
 
-def single(results_dir, out_dir, branch="", commit="", run_url=""):
+def load_records(results_dir):
     records = []
     if os.path.isdir(results_dir):
         for name in sorted(os.listdir(results_dir)):
@@ -199,6 +239,11 @@ def single(results_dir, out_dir, branch="", commit="", run_url=""):
                 # Only the result of one build has an id and a skill
                 if isinstance(record, dict) and "id" in record and "skill" in record:
                     records.append(record)
+    return records
+
+
+def single(results_dir, out_dir, branch="", commit="", run_url=""):
+    records = load_records(results_dir)
     with_trace = any(trace_of(r, "uniques") for r in records)
     title = f"Ailment defaults benchmark: {branch}"
     blocks = [heading(1, title), para(
@@ -209,7 +254,11 @@ def single(results_dir, out_dir, branch="", commit="", run_url=""):
         "first valid slot. In typed mode, the ailments the main skill cannot inflict stay checked and empty: their "
         "check is the comparison's own evaluation, so it costs nothing more but shows in the solver columns. "
         "See TEST.md on the branch for what it tests."),
-        heading(2, "Overview"), overview(records, with_trace), heading(2, "Details")]
+        heading(2, "Overview"), overview(records, with_trace)]
+    write(out_dir, "overview", title, blocks + [para(
+        "The details of each build are in its job's summary, and in report.md / report.html of the bench-report "
+        "artifact.")])
+    blocks.append(heading(2, "Details"))
     for r in records:
         blocks += details(r)
     write(out_dir, "report", title, blocks)
@@ -290,10 +339,16 @@ def compare(out_dir, inputs):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("single", "compare"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("single", "details", "compare"):
         print(__doc__)
         sys.exit(1)
-    if sys.argv[1] == "single":
+    if sys.argv[1] == "details":
+        blocks = []
+        for r in load_records(sys.argv[2]):
+            blocks += details(r)
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stdout.write(to_markdown(blocks))
+    elif sys.argv[1] == "single":
         args = sys.argv[2:] + [""] * 5
         single(args[0], args[1], args[2], args[3], args[4])
     else:
