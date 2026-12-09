@@ -3,7 +3,8 @@
 -- - the predicted ailments, and whether they settled;
 -- - the node power map (Full DPS, nodes at most 5 points away) and the uniques list (each unique in its first valid
 --   slot), once with the predicted values typed in (no prediction, PoB's usual cost) and once left empty (predicted).
--- Costs are counted, not timed: calls to calcs.perform, and full evaluations made by the solver.
+-- Costs are counted, not timed: calls to calcs.perform, per comparison and in total, and evaluations made by the solver.
+-- The predicted values are also recorded against an Uber boss.
 -- BENCH_BUILD selects one build file of bench/builds (all of them by default). Results go to stdout and, on GitHub
 -- Actions, to the job summary.
 
@@ -102,6 +103,45 @@ local function rebuild()
 	runCallback("OnFrame")
 end
 
+-- Cost of each comparison: calls to calcs.perform per call of the comparison calculator, as a histogram and the
+-- costliest comparisons
+local function newCallStats()
+	return { calls = 0, histogram = { }, costliest = { } }
+end
+local function countCall(stats, label, cost)
+	stats.calls = stats.calls + 1
+	local key = tostring(cost)
+	stats.histogram[key] = (stats.histogram[key] or 0) + 1
+	table.insert(stats.costliest, { label = label, cost = cost })
+	table.sort(stats.costliest, function(a, b) return a.cost > b.cost end)
+	if #stats.costliest > 10 then
+		table.remove(stats.costliest)
+	end
+end
+local function wrapCalcFunc(calcFunc, stats, labelOf)
+	return function(override, ...)
+		local before = performs
+		local a, b = calcFunc(override, ...)
+		countCall(stats, labelOf(override), performs - before)
+		return a, b
+	end
+end
+
+local function nodeLabel(override)
+	local nodes = override and (override.addNodes or override.removeNodes)
+	if not nodes then
+		return "?"
+	end
+	local names = { }
+	for node in pairs(nodes) do
+		table.insert(names, node.dn or node.name or tostring(node.id))
+		if #names >= 3 then
+			break
+		end
+	end
+	return (override.removeNodes and "remove " or "") .. table.concat(names, ", ")
+end
+
 local function measureNodePower()
 	local fullDPSStat
 	for _, stat in ipairs(data.powerStatList) do
@@ -113,9 +153,14 @@ local function measureNodePower()
 	tab.powerStat = fullDPSStat
 	tab.nodePowerMaxDepth = 5
 	tab.powerMax = nil
+	local stats = newCallStats()
+	local calcFunc = tab.miscCalculator[1]
+	tab.miscCalculator[1] = wrapCalcFunc(calcFunc, stats, nodeLabel)
 	resetCounters()
 	tab:PowerBuilder()
-	return performs
+	tab.miscCalculator[1] = calcFunc
+	stats.performs = performs
+	return stats
 end
 
 local function measureUniques()
@@ -129,22 +174,34 @@ local function measureUniques()
 		table.insert(slotNames, slotName)
 	end
 	table.sort(slotNames)
-	local calcFunc = build.calcsTab:GetMiscCalculator()
+	local stats = newCallStats()
+	local current
+	local calcFunc = wrapCalcFunc(build.calcsTab:GetMiscCalculator(), stats, function() return current end)
 	resetCounters()
-	local count = 0
 	for _, item in ipairs(items) do
 		for _, slotName in ipairs(slotNames) do
 			local slot = build.itemsTab.slots[slotName]
 			if build.itemsTab:IsItemValidForSlot(item, slotName) and not slot.inactive then
 				local override = item.base.flask and { toggleFlask = item } or item.base.tincture and { toggleTincture = item } or { repSlotName = slotName, repItem = item }
-				if pcall(calcFunc, override, false) then
-					count = count + 1
-				end
+				current = item.name .. " (" .. slotName .. ")"
+				pcall(calcFunc, override, false)
 				break
 			end
 		end
 	end
-	return performs, count
+	stats.performs = performs
+	return stats
+end
+
+local function predictedValues()
+	local output = build.calcsTab.mainOutput
+	local values = { }
+	for _, entry in ipairs(calcs.ailmentDefaultVars) do
+		if output[entry.ailment .. "EffectiveAverage"] then
+			values[entry.ailment] = build.ailmentDefaults and build.ailmentDefaults[entry.value] or 0
+		end
+	end
+	return values, output.CombinedDPS or 0, build.ailmentDefaultsUnsettled or false
 end
 
 local function benchBuild(id)
@@ -157,54 +214,50 @@ local function benchBuild(id)
 		input[entry.check] = true
 		input[entry.value] = nil
 	end
+
+	-- Predicted values against an Uber and a Pinnacle boss
+	input.enemyIsBoss = "Uber"
+	rebuild()
+	local uberValues, uberDPS, uberUnsettled = predictedValues()
 	input.enemyIsBoss = "Pinnacle"
 	rebuild()
+	local pinnacleValues, pinnacleDPS, pinnacleUnsettled = predictedValues()
 
-	local output = build.calcsTab.mainOutput
-	local predicted, parts = { }, { }
-	for _, entry in ipairs(calcs.ailmentDefaultVars) do
-		if output[entry.ailment .. "EffectiveAverage"] then
-			predicted[entry.value] = build.ailmentDefaults and build.ailmentDefaults[entry.value] or 0
-			table.insert(parts, string.format("%s %.2f", entry.ailment, predicted[entry.value]))
-		end
-	end
 	local skill = build.calcsTab.mainEnv.player.mainSkill.activeEffect.grantedEffect.name
-	local record = { id = id, name = builds[id] or id, skill = skill, predicted = predicted, unsettledAtLoad = build.ailmentDefaultsUnsettled or false }
-	report(string.format("### %s %s", id, builds[id] or ""))
-	report(string.format("Main skill: %s. Predicted (Pinnacle): %s%s.", skill, #parts > 0 and table.concat(parts, ", ") or "none", build.ailmentDefaultsUnsettled and " (did not settle)" or ""))
-	report("")
-	report("| Mode | Node power: perform calls | Uniques list: perform calls | Solver evaluations | Solves | Unsettled |")
-	report("|---|---|---|---|---|---|")
+	local record = {
+		id = id, name = builds[id] or id, skill = skill,
+		pinnacle = { predicted = pinnacleValues, dps = pinnacleDPS, unsettled = pinnacleUnsettled },
+		uber = { predicted = uberValues, dps = uberDPS, unsettled = uberUnsettled },
+	}
 
-	local results = { }
+	-- Costs, with the Pinnacle predictions typed in, then left empty
 	for _, mode in ipairs({ "typed", "predicted" }) do
 		for _, entry in ipairs(calcs.ailmentDefaultVars) do
-			input[entry.value] = (mode == "typed" and predicted[entry.value]) or nil
+			input[entry.value] = (mode == "typed" and pinnacleValues[entry.ailment]) or nil
 		end
 		rebuild()
-		local nodePerforms = measureNodePower()
-		local nodeSolver, nodeSolves, nodeUnsettled = solverEvaluations, solves, unsettled
-		local nodeTrace = _G.AILMENT_TRACE and _G.AILMENT_TRACE.summary()
-		local uniquePerforms, uniqueCount = measureUniques()
-		local uniqueTrace = _G.AILMENT_TRACE and _G.AILMENT_TRACE.summary()
-		results[mode] = { node = nodePerforms, uniques = uniquePerforms, uniqueCount = uniqueCount, solverEvaluations = nodeSolver + solverEvaluations, solves = nodeSolves + solves, unsettled = nodeUnsettled + unsettled }
-		report(string.format("| %s | %d | %d (%d uniques) | %d | %d | %d |", mode, nodePerforms, uniquePerforms, uniqueCount, nodeSolver + solverEvaluations, nodeSolves + solves, nodeUnsettled + unsettled))
-		if mode == "predicted" and nodeTrace then
-			results.trace = { node = nodeTrace, uniques = uniqueTrace }
-		end
+		local node = measureNodePower()
+		node.solverEvaluations, node.solves, node.unsettled = solverEvaluations, solves, unsettled
+		node.trace = _G.AILMENT_TRACE and _G.AILMENT_TRACE.data and _G.AILMENT_TRACE.data()
+		local uniques = measureUniques()
+		uniques.solverEvaluations, uniques.solves, uniques.unsettled = solverEvaluations, solves, unsettled
+		uniques.trace = _G.AILMENT_TRACE and _G.AILMENT_TRACE.data and _G.AILMENT_TRACE.data()
+		record[mode] = { node = node, uniques = uniques }
 	end
-	report("")
-	report(string.format("Cost of the prediction (predicted / typed): node power x%.2f, uniques list x%.2f.",
-		results.predicted.node / math.max(results.typed.node, 1), results.predicted.uniques / math.max(results.typed.uniques, 1)))
-	if results.trace then
-		report("")
-		report("Trace, node power: " .. results.trace.node)
-		report("Trace, uniques list: " .. results.trace.uniques)
+	record.ratioNodePower = record.predicted.node.performs / math.max(record.typed.node.performs, 1)
+	record.ratioUniques = record.predicted.uniques.performs / math.max(record.typed.uniques.performs, 1)
+
+	-- Short report in the job log and summary; the consolidated report is built from the JSON
+	local parts = { }
+	for ailment, value in pairs(pinnacleValues) do
+		table.insert(parts, string.format("%s %.2f", ailment, value))
 	end
+	table.sort(parts)
+	report(string.format("### %s %s", id, builds[id] or ""))
+	report(string.format("Main skill: %s. Predicted (Pinnacle): %s. Node power x%.2f, uniques list x%.2f.",
+		skill, #parts > 0 and table.concat(parts, ", ") or "none", record.ratioNodePower, record.ratioUniques))
 	report("")
-	record.typed, record.predictedMode, record.trace = results.typed, results.predicted, results.trace
-	record.ratioNodePower = results.predicted.node / math.max(results.typed.node, 1)
-	record.ratioUniques = results.predicted.uniques / math.max(results.typed.uniques, 1)
+
 	os.execute('mkdir -p "' .. resultDir .. '" 2>/dev/null || mkdir "' .. resultDir .. '" 2>nul')
 	local json = toJSON(record)
 	print("BENCH_JSON " .. json)

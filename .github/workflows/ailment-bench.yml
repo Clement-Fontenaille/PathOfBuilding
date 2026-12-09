@@ -1,6 +1,7 @@
 name: Ailment defaults benchmark
 # Measures the cost of predicted ailment defaults on the builds of bench/builds (see TEST.md), one job per build,
-# then consolidates the results into a Markdown and HTML report (artifact "bench-report" and the run summary).
+# then writes a report for this branch and a comparison with the latest report of every other test/ branch
+# (artifact "bench-report": report.md/.html, compare.md/.html, results.json; both pages also in the run summary).
 on:
   push:
     branches: [ 'test/**' ]
@@ -32,6 +33,12 @@ jobs:
     needs: bench
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,10 +48,30 @@ jobs:
           pattern: bench-*
           path: bench-results
           merge-multiple: true
-      - name: Consolidate
-        run: python3 bench/report.py bench-results report "${{ github.ref_name }}" "${{ github.sha }}" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      - name: Report for this branch
+        run: python3 bench/report.py single bench-results report "${{ github.ref_name }}" "${{ github.sha }}" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      - name: Latest reports of the other test branches
+        run: |
+          mkdir -p others
+          for branch in $(gh api "repos/$REPO/branches" --paginate -q '.[].name' | grep '^test/'); do
+            [ "$branch" = "${{ github.ref_name }}" ] && continue
+            id=$(gh run list --repo "$REPO" --workflow ailment-bench.yml --branch "$branch" --status success --limit 1 --json databaseId -q '.[0].databaseId')
+            [ -z "$id" ] && continue
+            dir="others/${branch#test/}"
+            gh run download "$id" --repo "$REPO" -n bench-report -D "$dir" || true
+          done
+          ls -R others || true
+      - name: Comparison of the test branches
+        run: |
+          args="${GITHUB_REF_NAME#test/}=report/results.json"
+          for f in others/*/results.json; do
+            [ -f "$f" ] && args="$args $(basename "$(dirname "$f")")=$f"
+          done
+          python3 bench/report.py compare report $args
       - name: Show in summary
-        run: cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          cat report/compare.md >> "$GITHUB_STEP_SUMMARY"
+          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report
         uses: actions/upload-artifact@v4
         with:

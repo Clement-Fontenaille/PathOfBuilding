@@ -23,7 +23,13 @@ Costs are counted in calls to `calcs.perform`, not timed: CI timings are too noi
 
 ## Results
 
-Each run uploads one JSON per build, then a `bench-report` artifact with `report.md`, `report.html` and `results.json`; the Markdown report is also shown in the run summary.
+Each run uploads one JSON per build, then a `bench-report` artifact:
+
+- `report.md` / `report.html`: this branch. An overview table (predicted values against Pinnacle and Uber, cost ratios, costliest comparison, unsettled solves, totals), then a section per build: costs by mode, calls per comparison as a distribution, the ten costliest nodes and uniques.
+- `compare.md` / `compare.html`: this branch next to the latest successful report of every other `test/` branch.
+- `results.json`: all the numbers.
+
+Both pages are also shown in the run summary.
 
 ## Open questions
 
