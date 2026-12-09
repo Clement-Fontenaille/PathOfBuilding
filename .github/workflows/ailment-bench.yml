@@ -1,7 +1,8 @@
 name: Ailment defaults benchmark
 # Measures the cost of predicted ailment defaults on the builds of bench/builds (see TEST.md), one job per build,
 # then writes a report for this branch and a comparison with the latest report of every other test/ branch
-# (artifact "bench-report": report.md/.html, compare.md/.html, results.json; both pages also in the run summary).
+# (artifact "bench-report": report.md/.html, overview.md/.html, compare.md/.html, results.json). Each build job's
+# summary shows that build's details; the report job's summary shows the overview and the comparison.
 on:
   push:
     branches: [ 'test/**' ]
@@ -22,6 +23,11 @@ jobs:
         env:
           BENCH_BUILD: ${{ matrix.build }}
         run: busted --lua=luajit -r bench
+      - name: Details in the job summary
+        if: always()
+        run: |
+          apk add --no-cache python3 > /dev/null
+          python3 bench/report.py details bench-results >> "$GITHUB_STEP_SUMMARY"
       - name: Upload result
         if: always()
         uses: actions/upload-artifact@v4
@@ -70,7 +76,7 @@ jobs:
           python3 bench/report.py compare report $args
       - name: Show in summary
         run: |
-          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+          cat report/overview.md >> "$GITHUB_STEP_SUMMARY"
           cat report/compare.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report
         uses: actions/upload-artifact@v4
